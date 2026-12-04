@@ -40,6 +40,7 @@ import com.pdfreader.R
 import com.pdfreader.core.PdfDocument
 import com.pdfreader.data.AnnotationStore
 import com.pdfreader.data.BookmarkStore
+import com.pdfreader.data.CoverCache
 import com.pdfreader.data.DictionaryEntry
 import com.pdfreader.data.DictionaryLookupResult
 import com.pdfreader.data.DictionaryRepository
@@ -52,7 +53,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.security.MessageDigest
 
 class ReaderActivity : AppCompatActivity() {
 
@@ -89,6 +89,7 @@ class ReaderActivity : AppCompatActivity() {
     private var currentMode = SettingsStore.DISPLAY_MODE_VERTICAL
     private var uiVisible = true
     private var documentTitle: String = ""
+    private var hasCustomTitle: Boolean = false
     private var documentReady = false
     private var selectionPopup: PopupWindow? = null
 
@@ -137,6 +138,8 @@ class ReaderActivity : AppCompatActivity() {
                 openDocument(file.absolutePath)
                 loadBookmark(uri)
                 documentReady = true
+                // Pre-warm cover thumbnail in background so MainActivity displays it instantly
+                launch { CoverCache.getOrCreateCover(this@ReaderActivity, uri.toString()) }
             } ?: run {
                 finish()
             }
@@ -152,9 +155,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private suspend fun copyUriToFile(uri: Uri): File? = withContext(Dispatchers.IO) {
         try {
-            val pdfDir = File(filesDir, "pdfs").apply { mkdirs() }
-            val hash = sha256Prefix(uri.toString())
-            val file = File(pdfDir, "$hash.pdf")
+            val file = CoverCache.getPersistedPdfFile(this@ReaderActivity, uri.toString())
 
             // Reuse persisted file to preserve saved highlights and ink annotations
             if (file.exists() && file.length() > 0) return@withContext file
@@ -182,11 +183,6 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun sha256Prefix(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
-        return digest.take(12).joinToString("") { "%02x".format(it) }
-    }
-
     private fun getFileName(uri: Uri): String? {
         var name: String? = null
         try {
@@ -210,10 +206,15 @@ class ReaderActivity : AppCompatActivity() {
         pdfDocument = doc
         doc.setDarkMode(settingsStore.darkMode)
 
-        // Try to get the PDF metadata title; fallback to filename
-        val metaTitle = doc.getTitle()
-        if (metaTitle.isNotBlank()) {
-            documentTitle = metaTitle
+        // Preserve user-renamed title if set; otherwise try PDF metadata title -> filename
+        if (saved?.customTitle == true && saved.title.isNotBlank()) {
+            documentTitle = saved.title
+            hasCustomTitle = true
+        } else {
+            val metaTitle = doc.getTitle()
+            if (metaTitle.isNotBlank()) {
+                documentTitle = metaTitle
+            }
         }
 
         setupReader(currentMode)
@@ -1106,7 +1107,8 @@ class ReaderActivity : AppCompatActivity() {
                 pageNumber = currentPage,
                 scrollY = 0f,
                 displayMode = currentMode,
-                totalPages = pdfDocument?.pageCount ?: 1
+                totalPages = pdfDocument?.pageCount ?: 1,
+                customTitle = hasCustomTitle
             )
             bookmarkStore.save(bm)
         } catch (_: Exception) {
