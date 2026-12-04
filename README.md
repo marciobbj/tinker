@@ -2,17 +2,23 @@
 	<img src="assets/tinker-logo.svg" alt="Tinker" width="132" />
 	<h1>Tinker</h1>
 	<p>Tinker is a minimalist PDF reader for Android.</p>
+	<p>
+		<img src="assets/home-grid.png" alt="Tinker Home - Cover Grid" width="270" />
+		&nbsp;&nbsp;&nbsp;
+		<img src="assets/home-list.png" alt="Tinker Home - List View" width="270" />
+	</p>
 </div>
 
 ## Features
 
 - **C++ core with MuPDF**: fast rendering via the NDK
+- **Library views**: switch between cover grid and list view with reading progress and document renaming
 - **Vertical mode**: continuous vertical scrolling between pages
 - **Book mode**: horizontal paging with swipe and tap zones
 - **Bookmarks**: automatically saves page, mode, and timestamp
-- **Freehand Annotations**: annotate your PDFs and do not lose your thoughts.
+- **Freehand Annotations**: smooth pen drawing, 2-finger zoom/pan, undo/redo, and eraser
+- **Text Highlights & Dictionary**: adjustable selection handles, highlights, and Kindle-style hybrid/offline dictionary (PT & EN)
 - **Dark mode**: inverts PDF colors for night reading
-- **Text Highlights**: decorate the text you want to have easy access to
 - **Minimalist**: clean UI with no distractions
 
 ## Como compilar
