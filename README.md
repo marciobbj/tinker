@@ -3,9 +3,11 @@
 	<h1>Tinker</h1>
 	<p>Tinker is a minimalist PDF reader for Android.</p>
 	<p>
-		<img src="assets/home-grid.png" alt="Tinker Home - Cover Grid" width="270" />
-		&nbsp;&nbsp;&nbsp;
-		<img src="assets/home-list.png" alt="Tinker Home - List View" width="270" />
+		<img src="assets/home-grid.png" alt="Tinker Home - Cover Grid" width="230" />
+		&nbsp;&nbsp;
+		<img src="assets/home-list.png" alt="Tinker Home - List View" width="230" />
+		&nbsp;&nbsp;
+		<img src="assets/reader-screen.png" alt="Tinker Reader - Dom Casmurro" width="230" />
 	</p>
 </div>
 
