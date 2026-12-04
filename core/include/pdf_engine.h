@@ -30,6 +30,12 @@ struct Bookmark {
     int64_t timestamp = 0;
 };
 
+struct OutlineItem {
+    std::string title;
+    int page = -1; // 0-based page number, or -1 if no internal page destination
+    int level = 0; // 0 = top-level chapter, 1 = section, etc.
+};
+
 class PdfEngine {
 public:
     PdfEngine();
@@ -43,6 +49,7 @@ public:
     // Document info
     int getPageCount() const;
     std::string getTitle() const;
+    std::vector<OutlineItem> getOutline() const;
 
     // Page info
     PageInfo getPageInfo(int pageNumber) const;

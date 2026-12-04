@@ -71,6 +71,38 @@ Java_com_pdfreader_core_PdfNative_nativeGetTitle(JNIEnv* env, jclass clazz, jlon
     return env->NewStringUTF(engine->getTitle().c_str());
 }
 
+JNIEXPORT jbyteArray JNICALL
+Java_com_pdfreader_core_PdfNative_nativeGetOutline(JNIEnv* env, jclass clazz, jlong handle) {
+    auto engine = getEngine(handle);
+    if (!engine) return nullptr;
+
+    std::vector<OutlineItem> outline = engine->getOutline();
+    if (outline.empty()) return nullptr;
+
+    std::string serialized;
+    serialized.reserve(outline.size() * 48);
+    for (const auto& item : outline) {
+        serialized += std::to_string(item.level);
+        serialized.push_back('\t');
+        serialized += std::to_string(item.page);
+        serialized.push_back('\t');
+        for (char ch : item.title) {
+            if (ch == '\t' || ch == '\r' || ch == '\n') {
+                serialized.push_back(' ');
+            } else {
+                serialized.push_back(ch);
+            }
+        }
+        serialized.push_back('\n');
+    }
+
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(serialized.size()));
+    if (!result) return nullptr;
+    env->SetByteArrayRegion(result, 0, static_cast<jsize>(serialized.size()),
+                            reinterpret_cast<const jbyte*>(serialized.data()));
+    return result;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_pdfreader_core_PdfNative_nativeRenderPage(JNIEnv* env, jclass clazz, jlong handle,
                                                     jint pageNumber, jobject bitmap,

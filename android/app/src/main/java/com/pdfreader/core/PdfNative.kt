@@ -14,6 +14,7 @@ object PdfNative {
     external fun nativeCloseDocument(handle: Long)
     external fun nativeGetPageCount(handle: Long): Int
     external fun nativeGetTitle(handle: Long): String
+    external fun nativeGetOutline(handle: Long): ByteArray?
     external fun nativeRenderPage(handle: Long, pageNumber: Int, bitmap: Bitmap, width: Int, height: Int, zoom: Float): Boolean
     external fun nativeSetDarkMode(handle: Long, enabled: Boolean)
     external fun nativeGetPageSize(handle: Long, pageNumber: Int): FloatArray?
