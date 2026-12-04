@@ -1,0 +1,195 @@
+name: Release APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version tag (e.g. 0.1.0). Leave empty to auto-increment patch."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  NDK_VERSION: "28.2.13676358"
+  CMAKE_VERSION: "3.22.1"
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine next version
+        id: version
+        shell: bash
+        run: |
+          # Avoid duplicate releases if HEAD already has a semver tag
+          EXISTING_TAG=$(git tag --points-at HEAD | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          if [ -n "$EXISTING_TAG" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "HEAD already tagged as $EXISTING_TAG — skipping release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          MANUAL_VERSION="${{ github.event.inputs.version }}"
+          if [ -n "$MANUAL_VERSION" ]; then
+            NEXT_TAG="${MANUAL_VERSION#v}"
+          else
+            LATEST_TAG=$(git tag -l --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+            if [ -z "$LATEST_TAG" ]; then
+              NEXT_TAG="0.0.1"
+            else
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$LATEST_TAG"
+              NEXT_TAG="${MAJOR}.${MINOR}.$((PATCH + 1))"
+            fi
+          fi
+
+          if ! [[ "$NEXT_TAG" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Invalid semantic version: $NEXT_TAG (expected MAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+
+          VERSION_CODE=$(( ${BASH_REMATCH[1]} * 10000 + ${BASH_REMATCH[2]} * 100 + ${BASH_REMATCH[3]} ))
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          echo "Next tag: $NEXT_TAG (versionCode=$VERSION_CODE)"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        if: steps.version.outputs.skip != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        if: steps.version.outputs.skip != 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK and CMake
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmake;${CMAKE_VERSION}" \
+            "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Resolve pinned MuPDF commit
+        if: steps.version.outputs.skip != 'true'
+        id: mupdf
+        run: |
+          SHA=$(git ls-tree HEAD mupdf | awk '{print $3}')
+          if [ -z "$SHA" ]; then
+            SHA="144b25e05e8841ed2403d595ded74d18b16626c6"
+          fi
+          echo "MuPDF SHA: $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Cache prebuilt MuPDF
+        if: steps.version.outputs.skip != 'true'
+        id: mupdf-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            mupdf/include
+            mupdf/libs
+          key: mupdf-prebuilt-${{ steps.mupdf.outputs.sha }}-ndk-${{ env.NDK_VERSION }}-v1
+
+      - name: Build MuPDF native libraries (on cache miss)
+        if: steps.version.outputs.skip != 'true' && steps.mupdf-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gperf xxd
+
+          rm -rf mupdf
+          git clone https://github.com/ArtifexSoftware/mupdf.git mupdf
+          cd mupdf
+          git checkout "${{ steps.mupdf.outputs.sha }}"
+          git submodule update --init --recursive
+
+          make -j"$(nproc)" generate
+
+          "${ANDROID_NDK}/ndk-build" -j"$(nproc)" \
+            APP_BUILD_SCRIPT=platform/java/Android.mk \
+            APP_PROJECT_PATH=build/android \
+            APP_PLATFORM=android-24 \
+            APP_OPTIM=release \
+            APP_ABI="arm64-v8a armeabi-v7a x86_64"
+
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "libs/${abi}"
+            cp "build/android/libs/${abi}/libmupdf_java.so" "libs/${abi}/"
+          done
+
+      - name: Setup Gradle
+        if: steps.version.outputs.skip != 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build APK
+        if: steps.version.outputs.skip != 'true'
+        id: build
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          CODE="${{ steps.version.outputs.code }}"
+
+          cd android
+          chmod +x gradlew
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+            ./gradlew assembleRelease \
+              -PversionName="$TAG" \
+              -PversionCode="$CODE"
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+            OUT_APK="${RUNNER_TEMP}/tinker-${TAG}.apk"
+          else
+            ./gradlew assembleDebug \
+              -PversionName="$TAG" \
+              -PversionCode="$CODE"
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+            OUT_APK="${RUNNER_TEMP}/tinker-${TAG}-debug.apk"
+          fi
+
+          cp "$SRC_APK" "$OUT_APK"
+          echo "apk_path=$OUT_APK" >> "$GITHUB_OUTPUT"
+
+      - name: Create Tag and GitHub Release
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          APK_PATH="${{ steps.build.outputs.apk_path }}"
+          gh release create "$TAG" "$APK_PATH" \
+            --title "Tinker v${TAG}" \
+            --target "${{ github.sha }}" \
+            --generate-notes
