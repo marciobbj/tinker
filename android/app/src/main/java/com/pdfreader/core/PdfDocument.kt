@@ -157,8 +157,31 @@ class PdfDocument(private val filePath: String) {
         }
     }
 
+    data class OutlineItem(
+        val title: String,
+        val page: Int,
+        val level: Int
+    )
+
     suspend fun getTitle(): String = withContext(renderDispatcher) {
         if (handle != 0L) PdfNative.nativeGetTitle(handle) else ""
+    }
+
+    suspend fun getOutline(): List<OutlineItem> = withContext(renderDispatcher) {
+        if (!isOpen || handle == 0L) return@withContext emptyList()
+        val bytes = PdfNative.nativeGetOutline(handle) ?: return@withContext emptyList()
+        val raw = bytes.toString(Charsets.UTF_8)
+        raw.lineSequence()
+            .filter { it.isNotBlank() }
+            .mapNotNull { line ->
+                val parts = line.split('\t', limit = 3)
+                if (parts.size < 3) return@mapNotNull null
+                val level = parts[0].toIntOrNull() ?: 0
+                val page = parts[1].toIntOrNull() ?: -1
+                val title = parts[2].trim()
+                if (title.isEmpty()) null else OutlineItem(title = title, page = page, level = level)
+            }
+            .toList()
     }
 
     suspend fun getSelectionQuads(pageNumber: Int, ax: Float, ay: Float, bx: Float, by: Float, mode: Int): FloatArray? =

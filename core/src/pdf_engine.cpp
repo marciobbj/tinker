@@ -80,6 +80,70 @@ std::string PdfEngine::getTitle() const {
     return std::string(buf);
 }
 
+static void flatten_outline(fz_context* ctx, fz_document* doc, fz_outline* node,
+                            int level, int pageCount, std::vector<OutlineItem>& out) {
+    if (!node || level > 12 || out.size() >= 5000) return;
+    while (node && out.size() < 5000) {
+        if (node->title && node->title[0] != '\0') {
+            OutlineItem item;
+            item.title = node->title;
+            item.level = level;
+
+            int pageNum = -1;
+            if (node->page.chapter >= 0 && node->page.page >= 0) {
+                fz_try(ctx) {
+                    pageNum = fz_page_number_from_location(ctx, doc, node->page);
+                }
+                fz_catch(ctx) {
+                    pageNum = -1;
+                }
+            } else if (node->uri && node->uri[0] != '\0' && !fz_is_external_link(ctx, node->uri)) {
+                fz_try(ctx) {
+                    fz_location loc = fz_resolve_link(ctx, doc, node->uri, nullptr, nullptr);
+                    if (loc.chapter >= 0 && loc.page >= 0) {
+                        pageNum = fz_page_number_from_location(ctx, doc, loc);
+                    }
+                }
+                fz_catch(ctx) {
+                    pageNum = -1;
+                }
+            }
+
+            if (pageNum >= 0 && pageNum < pageCount) {
+                item.page = pageNum;
+            }
+            out.push_back(std::move(item));
+        }
+
+        if (node->down) {
+            flatten_outline(ctx, doc, node->down, level + 1, pageCount, out);
+        }
+        node = node->next;
+    }
+}
+
+std::vector<OutlineItem> PdfEngine::getOutline() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<OutlineItem> result;
+    if (!isOpen() || !m_ctx) return result;
+
+    fz_outline* outline = nullptr;
+    fz_try(m_ctx) {
+        outline = fz_load_outline(m_ctx, m_doc);
+        if (outline) {
+            flatten_outline(m_ctx, m_doc, outline, 0, m_pageCount, result);
+        }
+    }
+    fz_catch(m_ctx) {
+        result.clear();
+    }
+
+    if (outline) {
+        fz_drop_outline(m_ctx, outline);
+    }
+    return result;
+}
+
 PageInfo PdfEngine::getPageInfo(int pageNumber) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     PageInfo info;

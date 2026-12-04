@@ -68,9 +68,17 @@ class ReaderActivity : AppCompatActivity() {
     private lateinit var btnBookmark: ImageButton
     private lateinit var btnAnnotations: ImageButton
     private lateinit var btnPen: ImageButton
+    private lateinit var btnToc: ImageButton
+    private lateinit var tocOverlay: View
+    private lateinit var tocPanel: View
+    private lateinit var tocList: RecyclerView
+    private lateinit var tocEmpty: TextView
 
     private var isDrawingMode = false
     private var isSavingDrawing = false
+    private var isTocOpen = false
+    private var outlineItems: List<PdfDocument.OutlineItem> = emptyList()
+    private var outlineLoaded = false
     private var inkDrawingView: InkDrawingView? = null
     private var selectedPenColorIndex = 0
     private var selectedPenSizeIndex = 1
@@ -110,12 +118,20 @@ class ReaderActivity : AppCompatActivity() {
         btnBookmark = findViewById(R.id.btnBookmark)
         btnAnnotations = findViewById(R.id.btnAnnotations)
         btnPen = findViewById(R.id.btnPen)
+        btnToc = findViewById(R.id.btnToc)
+        tocOverlay = findViewById(R.id.tocOverlay)
+        tocPanel = findViewById(R.id.tocPanel)
+        tocList = findViewById(R.id.tocList)
+        tocEmpty = findViewById(R.id.tocEmpty)
+        tocList.layoutManager = LinearLayoutManager(this)
 
         updateDarkModeIcon()
 
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isDrawingMode) {
+                if (isTocOpen) {
+                    closeTocPanel()
+                } else if (isDrawingMode) {
                     saveDrawingAndExit()
                 } else if (selectionPopup != null) {
                     clearSelectionOverlays()
@@ -138,8 +154,15 @@ class ReaderActivity : AppCompatActivity() {
                 openDocument(file.absolutePath)
                 loadBookmark(uri)
                 documentReady = true
-                // Pre-warm cover thumbnail in background so MainActivity displays it instantly
+                // Pre-warm cover thumbnail and outline (table of contents) in background
                 launch { CoverCache.getOrCreateCover(this@ReaderActivity, uri.toString()) }
+                launch {
+                    outlineItems = pdfDocument?.getOutline().orEmpty()
+                    outlineLoaded = true
+                    if (isTocOpen) {
+                        populateTocList()
+                    }
+                }
             } ?: run {
                 finish()
             }
@@ -383,14 +406,178 @@ class ReaderActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.bookmark_saved, Toast.LENGTH_SHORT).show()
         }
 
+        btnToc.setOnClickListener {
+            if (!documentReady) return@setOnClickListener
+            toggleTocPanel()
+        }
+
+        tocOverlay.setOnClickListener {
+            closeTocPanel()
+        }
+
         btnAnnotations.setOnClickListener {
             if (!documentReady) return@setOnClickListener
+            if (isTocOpen) closeTocPanel(animate = false)
             showAnnotationsPanel()
         }
 
         btnPen.setOnClickListener {
             if (!documentReady) return@setOnClickListener
+            if (isTocOpen) closeTocPanel(animate = false)
             enterDrawingMode()
+        }
+    }
+
+    private fun toggleTocPanel() {
+        if (isTocOpen) {
+            closeTocPanel()
+        } else {
+            openTocPanel()
+        }
+    }
+
+    private fun openTocPanel() {
+        if (isTocOpen) return
+        isTocOpen = true
+        clearSelectionOverlays()
+
+        // Keep topBar visible and highlight btnToc while TOC panel is open
+        if (!uiVisible) {
+            setBarsVisible(true, animate = false)
+        }
+        btnToc.setBackgroundResource(R.drawable.bg_toc_btn_active)
+
+        if (!outlineLoaded) {
+            lifecycleScope.launch {
+                outlineItems = pdfDocument?.getOutline().orEmpty()
+                outlineLoaded = true
+                if (isTocOpen) populateTocList()
+            }
+        }
+        populateTocList()
+
+        tocOverlay.animate().cancel()
+        tocPanel.animate().cancel()
+        tocOverlay.alpha = 0f
+        tocPanel.translationY = -14f * resources.displayMetrics.density
+        tocOverlay.visibility = View.VISIBLE
+        tocOverlay.animate().alpha(1f).setDuration(160).withEndAction(null).start()
+        tocPanel.animate().translationY(0f).setDuration(180).start()
+    }
+
+    private fun closeTocPanel(animate: Boolean = true) {
+        if (!isTocOpen) return
+        isTocOpen = false
+
+        val tv = TypedValue()
+        if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)) {
+            btnToc.setBackgroundResource(tv.resourceId)
+        } else {
+            btnToc.background = null
+        }
+
+        tocOverlay.animate().cancel()
+        tocPanel.animate().cancel()
+        if (!animate) {
+            tocOverlay.visibility = View.GONE
+            tocOverlay.alpha = 0f
+            return
+        }
+        tocOverlay.animate()
+            .alpha(0f)
+            .setDuration(130)
+            .withEndAction {
+                tocOverlay.visibility = View.GONE
+            }
+            .start()
+    }
+
+    private fun findActiveOutlineIndex(currentPage: Int): Int {
+        var activeIdx = -1
+        for (i in outlineItems.indices) {
+            val p = outlineItems[i].page
+            if (p in 0..currentPage) {
+                activeIdx = i
+            } else if (p > currentPage) {
+                break
+            }
+        }
+        return activeIdx
+    }
+
+    private fun populateTocList() {
+        if (outlineItems.isEmpty()) {
+            tocList.visibility = View.GONE
+            tocEmpty.visibility = View.VISIBLE
+            return
+        }
+        tocEmpty.visibility = View.GONE
+        tocList.visibility = View.VISIBLE
+
+        val activeIndex = findActiveOutlineIndex(getCurrentReaderPage())
+        tocList.adapter = TocAdapter(outlineItems, activeIndex) { item ->
+            if (item.page >= 0) {
+                applyPageToCurrentView(item.page)
+                saveBookmark(item.page)
+                closeTocPanel()
+            }
+        }
+
+        if (activeIndex >= 0) {
+            val offsetPx = (48 * resources.displayMetrics.density).toInt()
+            (tocList.layoutManager as? LinearLayoutManager)
+                ?.scrollToPositionWithOffset(activeIndex, offsetPx)
+        }
+    }
+
+    private inner class TocAdapter(
+        private val items: List<PdfDocument.OutlineItem>,
+        private val activeIndex: Int,
+        private val onItemClick: (PdfDocument.OutlineItem) -> Unit
+    ) : RecyclerView.Adapter<TocAdapter.VH>() {
+
+        private val density = resources.displayMetrics.density
+        private val baseStartPad = (14 * density).toInt()
+        private val indentStep = (18 * density).toInt()
+        private val endPad = (14 * density).toInt()
+        private val verticalPad = (10 * density).toInt()
+
+        inner class VH(view: View) : RecyclerView.ViewHolder(view) {
+            val row: View = view.findViewById(R.id.tocRow)
+            val title: TextView = view.findViewById(R.id.tocTitle)
+            val page: TextView = view.findViewById(R.id.tocPage)
+        }
+
+        override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_toc, parent, false)
+            return VH(v)
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val item = items[position]
+            val isActive = position == activeIndex
+            val startPad = baseStartPad + item.level.coerceIn(0, 4) * indentStep
+
+            holder.row.setBackgroundResource(
+                if (isActive) R.drawable.bg_toc_item_active else R.drawable.bg_toc_item_ripple
+            )
+            holder.row.setPaddingRelative(startPad, verticalPad, endPad, verticalPad)
+
+            holder.title.text = item.title
+            holder.title.setTypeface(null, if (isActive) Typeface.BOLD else Typeface.NORMAL)
+
+            if (item.page >= 0) {
+                holder.page.text = (item.page + 1).toString()
+                holder.page.visibility = View.VISIBLE
+            } else {
+                holder.page.visibility = View.GONE
+            }
+
+            holder.row.isEnabled = item.page >= 0
+            holder.row.alpha = if (item.page >= 0) 1f else 0.55f
+            holder.row.setOnClickListener { onItemClick(item) }
         }
     }
 
