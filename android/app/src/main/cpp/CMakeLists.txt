@@ -3,7 +3,7 @@ project("pdfreader-core")
 
 # MuPDF setup - you need to provide MuPDF prebuilt or source
 # For prebuilt, set MUPDF_ROOT to the directory containing include/ and libs/
-set(MUPDF_ROOT "${CMAKE_SOURCE_DIR}/../../../../../../pdf-reader/mupdf" CACHE PATH "Path to MuPDF")
+set(MUPDF_ROOT "${CMAKE_SOURCE_DIR}/../../../../../mupdf" CACHE PATH "Path to MuPDF")
 
 # Core library (shared, to be loaded by Android)
 add_library(pdfcore SHARED
@@ -12,7 +12,7 @@ add_library(pdfcore SHARED
 )
 
 target_include_directories(pdfcore PUBLIC
-    ${CMAKE_SOURCE_DIR}/../../../../../../pdf-reader/core/include
+    ${CMAKE_SOURCE_DIR}/../../../../../core/include
     ${MUPDF_ROOT}/include
 )
 
