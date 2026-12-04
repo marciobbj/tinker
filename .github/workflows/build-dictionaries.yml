@@ -1,0 +1,51 @@
+name: Build Offline Dictionaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      languages:
+        description: "Languages to build (comma-separated: pt,en)"
+        required: false
+        default: "pt,en"
+
+permissions:
+  contents: write
+
+jobs:
+  build-dictionaries:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build dictionary packs
+        run: |
+          mkdir -p dist
+          IFS=',' read -ra LANGS <<< "${{ github.event.inputs.languages }}"
+          for raw in "${LANGS[@]}"; do
+            lang=$(echo "$raw" | xargs)
+            if [ "$lang" = "pt" ] || [ "$lang" = "en" ]; then
+              echo "=== Building dict-${lang}.db.gz ==="
+              python3 scripts/build_dictionary.py --lang "$lang" --out "dist/dict-${lang}.db.gz"
+            fi
+          done
+          ls -lh dist/
+
+      - name: Publish to dictionaries-v1 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="dictionaries-v1"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/dict-*.db.gz --clobber
+          else
+            gh release create "$TAG" dist/dict-*.db.gz \
+              --title "Offline Dictionary Packs (v1)" \
+              --notes "Prebuilt offline SQLite dictionary packs (PT & EN) generated from open Wiktionary/Kaikki data for Tinker PDF Reader."
+          fi
