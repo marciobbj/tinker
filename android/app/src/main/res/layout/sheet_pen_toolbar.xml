@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_gravity="bottom"
@@ -26,6 +27,7 @@
             android:clickable="true"
             android:focusable="true">
             <View
+                android:id="@+id/dotBlack"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_color_dot"
@@ -41,6 +43,7 @@
             android:clickable="true"
             android:focusable="true">
             <View
+                android:id="@+id/dotRed"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_color_dot"
@@ -56,6 +59,7 @@
             android:clickable="true"
             android:focusable="true">
             <View
+                android:id="@+id/dotBlue"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_color_dot"
@@ -71,6 +75,7 @@
             android:clickable="true"
             android:focusable="true">
             <View
+                android:id="@+id/dotGreen"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_color_dot"
@@ -86,6 +91,7 @@
             android:clickable="true"
             android:focusable="true">
             <View
+                android:id="@+id/dotOrange"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_color_dot"
@@ -101,6 +107,7 @@
             android:clickable="true"
             android:focusable="true">
             <View
+                android:id="@+id/dotPurple"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_color_dot"
@@ -137,8 +144,7 @@
                 android:layout_height="36dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:scaleType="center"
-                android:contentDescription="@string/pen_size_thin"
-                android:padding="12dp" />
+                android:contentDescription="@string/pen_size_thin" />
 
             <ImageButton
                 android:id="@+id/sizeMedium"
@@ -147,8 +153,7 @@
                 android:layout_marginStart="4dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:scaleType="center"
-                android:contentDescription="@string/pen_size_medium"
-                android:padding="10dp" />
+                android:contentDescription="@string/pen_size_medium" />
 
             <ImageButton
                 android:id="@+id/sizeThick"
@@ -157,8 +162,7 @@
                 android:layout_marginStart="4dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:scaleType="center"
-                android:contentDescription="@string/pen_size_thick"
-                android:padding="8dp" />
+                android:contentDescription="@string/pen_size_thick" />
         </LinearLayout>
 
         <!-- Separator -->
@@ -174,30 +178,40 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center"
-            android:layout_marginStart="8dp">
+            android:layout_marginStart="6dp">
 
             <ImageButton
                 android:id="@+id/btnUndo"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:src="@drawable/ic_undo"
                 android:contentDescription="@string/pen_undo" />
 
             <ImageButton
+                android:id="@+id/btnRedo"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@drawable/ic_redo"
+                android:contentDescription="@string/pen_redo" />
+
+            <ImageButton
                 android:id="@+id/btnEraser"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:src="@drawable/ic_eraser"
                 android:contentDescription="@string/pen_eraser" />
 
             <ImageButton
                 android:id="@+id/btnDone"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="2dp"
+                android:background="@drawable/bg_tool_active"
                 android:src="@drawable/ic_check"
+                app:tint="?attr/colorOnPrimaryContainer"
                 android:contentDescription="@string/pen_done" />
         </LinearLayout>
     </LinearLayout>

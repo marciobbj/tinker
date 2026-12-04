@@ -21,8 +21,11 @@ import android.widget.ImageView
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
+import android.content.res.ColorStateList
+import android.util.TypedValue
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -35,10 +38,12 @@ import com.pdfreader.data.AnnotationStore
 import com.pdfreader.data.BookmarkStore
 import com.pdfreader.data.SettingsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class ReaderActivity : AppCompatActivity() {
 
@@ -49,7 +54,6 @@ class ReaderActivity : AppCompatActivity() {
     private lateinit var btnBack: ImageButton
     private lateinit var btnPrev: ImageButton
     private lateinit var btnNext: ImageButton
-    private lateinit var btnGoTo: ImageButton
     private lateinit var btnMode: ImageButton
     private lateinit var btnDark: ImageButton
     private lateinit var btnBookmark: ImageButton
@@ -57,7 +61,11 @@ class ReaderActivity : AppCompatActivity() {
     private lateinit var btnPen: ImageButton
 
     private var isDrawingMode = false
+    private var isSavingDrawing = false
     private var inkDrawingView: InkDrawingView? = null
+    private var selectedPenColorIndex = 0
+    private var selectedPenSizeIndex = 1
+    private var savedBookmarkPage: Int? = null
 
 
     private var pdfDocument: PdfDocument? = null
@@ -86,17 +94,18 @@ class ReaderActivity : AppCompatActivity() {
         btnBack = findViewById(R.id.btnBack)
         btnPrev = findViewById(R.id.btnPrev)
         btnNext = findViewById(R.id.btnNext)
-        btnGoTo = findViewById(R.id.btnGoTo)
         btnMode = findViewById(R.id.btnMode)
         btnDark = findViewById(R.id.btnDark)
         btnBookmark = findViewById(R.id.btnBookmark)
         btnAnnotations = findViewById(R.id.btnAnnotations)
         btnPen = findViewById(R.id.btnPen)
 
+        updateDarkModeIcon()
+
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (isDrawingMode) {
-                    exitDrawingMode()
+                    saveDrawingAndExit()
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -131,20 +140,39 @@ class ReaderActivity : AppCompatActivity() {
 
     private suspend fun copyUriToFile(uri: Uri): File? = withContext(Dispatchers.IO) {
         try {
-            val fileName = getFileName(uri) ?: "document.pdf"
-            val file = File(cacheDir, fileName)
-            // If cached file exists, reuse it to preserve saved annotations
+            val pdfDir = File(filesDir, "pdfs").apply { mkdirs() }
+            val hash = sha256Prefix(uri.toString())
+            val file = File(pdfDir, "$hash.pdf")
+
+            // Reuse persisted file to preserve saved highlights and ink annotations
             if (file.exists() && file.length() > 0) return@withContext file
+
+            // Migrate legacy cached file if present so existing annotations are not lost
+            val legacyName = getFileName(uri) ?: "document.pdf"
+            val legacyFile = File(cacheDir, legacyName)
+            if (legacyFile.exists() && legacyFile.length() > 0) {
+                try {
+                    legacyFile.copyTo(file, overwrite = true)
+                    legacyFile.delete()
+                    if (file.exists() && file.length() > 0) return@withContext file
+                } catch (_: Exception) {}
+            }
+
             contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(file).use { output ->
                     input.copyTo(output)
                 }
             }
-            file
+            if (file.exists() && file.length() > 0) file else null
         } catch (e: Exception) {
             e.printStackTrace()
             null
         }
+    }
+
+    private fun sha256Prefix(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
+        return digest.take(12).joinToString("") { "%02x".format(it) }
     }
 
     private fun getFileName(uri: Uri): String? {
@@ -183,6 +211,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun loadBookmark(uri: Uri) {
         val saved = bookmarkStore.load(uri.toString())
         saved?.let { bm ->
+            savedBookmarkPage = bm.pageNumber
             applyPageToCurrentView(bm.pageNumber)
         }
     }
@@ -197,6 +226,7 @@ class ReaderActivity : AppCompatActivity() {
         val doc = pdfDocument ?: return
         val pageCount = doc.pageCount
         val targetPage = initialPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        val isDark = settingsStore.darkMode
 
         val onTap = {
             toggleUi()
@@ -205,6 +235,7 @@ class ReaderActivity : AppCompatActivity() {
         if (mode == SettingsStore.DISPLAY_MODE_BOOK) {
             currentMode = SettingsStore.DISPLAY_MODE_BOOK
             val view = PdfBookView(this)
+            view.isDarkMode = isDark
             view.pageCount = pageCount
             view.getPageSize = { page -> doc.getPageSize(page) }
             view.getPageSizeAsync = { page -> doc.getPageSizeAsync(page) }
@@ -212,7 +243,7 @@ class ReaderActivity : AppCompatActivity() {
             view.getSelectionQuads = { page, ax, ay, bx, by, mode -> doc.getSelectionQuads(page, ax, ay, bx, by, mode) }
             view.copySelectionText = { page, ax, ay, bx, by, mode -> doc.copySelectionText(page, ax, ay, bx, by, mode) }
             view.listener = object : PdfBookView.Listener {
-                override fun onPageChanged(page: Int) = updatePageIndicator()
+                override fun onPageChanged(page: Int) = updatePageIndicator(page)
                 override fun onPageTap() = onTap()
                 override fun onSelectionFinished(page: Int, quads: FloatArray, text: String) {
                     showSelectionActions(page, quads, text)
@@ -224,6 +255,7 @@ class ReaderActivity : AppCompatActivity() {
         } else {
             currentMode = SettingsStore.DISPLAY_MODE_VERTICAL
             val view = PdfVerticalView(this)
+            view.isDarkMode = isDark
             view.pageCount = pageCount
             view.maxPageWidth = doc.maxWidth
             view.getPageSize = { page -> doc.getPageSize(page) }
@@ -242,6 +274,7 @@ class ReaderActivity : AppCompatActivity() {
             view.post { view.scrollToPage(targetPage) }
         }
 
+        updateReadingModeIcon()
         updatePageIndicator(targetPage)
     }
 
@@ -290,12 +323,13 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
 
-        btnGoTo.setOnClickListener {
+        pageIndicator.setOnClickListener {
             if (!documentReady) return@setOnClickListener
             showGoToPageDialog()
         }
 
         btnMode.setOnClickListener {
+            if (!documentReady) return@setOnClickListener
             val currentPage = getCurrentReaderPage()
             val newMode = if (currentMode == SettingsStore.DISPLAY_MODE_VERTICAL)
                 SettingsStore.DISPLAY_MODE_BOOK else SettingsStore.DISPLAY_MODE_VERTICAL
@@ -306,30 +340,30 @@ class ReaderActivity : AppCompatActivity() {
                 currentMode = newMode
                 setupReader(newMode, currentPage)
                 saveBookmark(currentPage)
+                val modeLabel = if (newMode == SettingsStore.DISPLAY_MODE_BOOK) R.string.mode_book else R.string.mode_vertical
+                Toast.makeText(this@ReaderActivity, modeLabel, Toast.LENGTH_SHORT).show()
             }
         }
 
         btnDark.setOnClickListener {
             val newDark = !settingsStore.darkMode
             settingsStore.darkMode = newDark
-            lifecycleScope.launch {
-                pdfDocument?.setDarkMode(newDark)
-                // Force refresh of all pages to ensure annotations are properly rendered
-                if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
-                    bookView?.refreshAllPages()
-                } else {
-                    verticalView?.refreshAllPages()
-                }
+            saveBookmark()
+            val targetNightMode = if (newDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+            if (AppCompatDelegate.getDefaultNightMode() != targetNightMode) {
+                AppCompatDelegate.setDefaultNightMode(targetNightMode)
+            } else {
+                recreate()
             }
         }
 
         btnBookmark.setOnClickListener {
             if (!documentReady) return@setOnClickListener
-            saveBookmark()
-            AlertDialog.Builder(this)
-                .setMessage(R.string.bookmark_saved)
-                .setPositiveButton("OK", null)
-                .show()
+            val page = getCurrentReaderPage()
+            saveBookmark(page)
+            savedBookmarkPage = page
+            updateBookmarkIcon(page)
+            Toast.makeText(this, R.string.bookmark_saved, Toast.LENGTH_SHORT).show()
         }
 
         btnAnnotations.setOnClickListener {
@@ -385,10 +419,59 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun toggleUi() {
-        uiVisible = !uiVisible
-        val vis = if (uiVisible) View.VISIBLE else View.GONE
-        topBar.visibility = vis
-        bottomBar.visibility = vis
+        setBarsVisible(!uiVisible, animate = true)
+    }
+
+    private fun setBarsVisible(visible: Boolean, animate: Boolean = true) {
+        uiVisible = visible
+        topBar.animate().cancel()
+        bottomBar.animate().cancel()
+        if (!animate) {
+            val vis = if (visible) View.VISIBLE else View.GONE
+            topBar.alpha = if (visible) 1f else 0f
+            bottomBar.alpha = if (visible) 1f else 0f
+            topBar.visibility = vis
+            bottomBar.visibility = vis
+            return
+        }
+        if (visible) {
+            topBar.visibility = View.VISIBLE
+            bottomBar.visibility = View.VISIBLE
+            topBar.animate().alpha(1f).setDuration(150).withEndAction(null).start()
+            bottomBar.animate().alpha(1f).setDuration(150).withEndAction(null).start()
+        } else {
+            topBar.animate().alpha(0f).setDuration(150).withEndAction {
+                topBar.visibility = View.GONE
+            }.start()
+            bottomBar.animate().alpha(0f).setDuration(150).withEndAction {
+                bottomBar.visibility = View.GONE
+            }.start()
+        }
+    }
+
+    private fun updateDarkModeIcon() {
+        val isDark = settingsStore.darkMode
+        btnDark.setImageResource(if (isDark) R.drawable.ic_light_mode else R.drawable.ic_dark_mode)
+    }
+
+    private fun updateReadingModeIcon() {
+        val isBook = currentMode == SettingsStore.DISPLAY_MODE_BOOK
+        btnMode.setImageResource(if (isBook) R.drawable.ic_mode_vertical else R.drawable.ic_mode_book)
+        btnMode.contentDescription = getString(
+            if (isBook) R.string.switch_to_vertical_mode else R.string.switch_to_book_mode
+        )
+    }
+
+    private fun updateBookmarkIcon(currentPage: Int) {
+        val isBookmarked = savedBookmarkPage == currentPage
+        btnBookmark.setImageResource(
+            if (isBookmarked) R.drawable.ic_bookmark else R.drawable.ic_bookmark_outline
+        )
+        val tintAttr = if (isBookmarked) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorOnSurface
+        val tv = TypedValue()
+        if (theme.resolveAttribute(tintAttr, tv, true)) {
+            btnBookmark.imageTintList = ColorStateList.valueOf(tv.data)
+        }
     }
 
     private fun showSelectionActions(page: Int, quads: FloatArray, text: String) {
@@ -721,8 +804,9 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun updatePageIndicator(page: Int = -1) {
         val pc = pdfDocument?.pageCount ?: 0
-        val cp = if (page >= 0) page else (bookView?.currentPage ?: 0)
+        val cp = if (page >= 0) page else (bookView?.currentPage ?: verticalView?.getCurrentPage() ?: 0)
         pageIndicator.text = getString(R.string.page_indicator_format, cp + 1, pc)
+        updateBookmarkIcon(cp)
     }
 
     private fun saveBookmark(pageOverride: Int? = null) {
@@ -774,35 +858,56 @@ class ReaderActivity : AppCompatActivity() {
     private fun enterDrawingMode() {
         if (isDrawingMode) return
         isDrawingMode = true
+        isSavingDrawing = false
 
-        // Hide UI bars
-        topBar.visibility = View.GONE
-        bottomBar.visibility = View.GONE
-        uiVisible = false
+        clearSelectionOverlays()
 
-        // Disable touch (scrolling/zooming) on reader views
+        // Hide UI bars smoothly so the entire page (including the top) is unobstructed
+        setBarsVisible(false, animate = false)
+
+        // Disable single-finger scrolling on reader views; 2-finger zoom/pan is forwarded by InkDrawingView
         verticalView?.touchEnabled = false
         bookView?.touchEnabled = false
 
+        val colorValues = getInkColorValues()
+        val sizeValues = listOf(1.5f, 3.5f, 7.0f)
+        val initialColor = colorValues.getOrElse(selectedPenColorIndex) { colorValues[0] }
+        val initialSize = sizeValues.getOrElse(selectedPenSizeIndex) { sizeValues[1] }
+
         // Create and add the InkDrawingView overlay
         val drawView = InkDrawingView(this).apply {
-            penColor = ContextCompat.getColor(this@ReaderActivity, R.color.ink_black)
-            penSize = 3.5f // Medium size
+            penColor = initialColor
+            penSize = initialSize
             isEraserMode = false
+            isDarkMode = settingsStore.darkMode
             pageNumber = getCurrentReaderPage()
             pageTransformProvider = {
                 if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
                     bookView?.getPageTransform(pageNumber)?.let { t ->
-                        InkDrawingView.PageTransform(t.offsetX, t.offsetY, t.scale)
-                      }
+                        InkDrawingView.PageTransform(t.offsetX, t.offsetY, t.scale, t.pageWidth, t.pageHeight)
+                    }
                 } else {
                     verticalView?.getPageTransform(pageNumber)?.let { t ->
-                        InkDrawingView.PageTransform(t.offsetX, t.offsetY, t.scale)
+                        InkDrawingView.PageTransform(t.offsetX, t.offsetY, t.scale, t.pageWidth, t.pageHeight)
                     }
                 }
             }
+            onMultiTouchTransform = { scaleFactor, focusX, focusY, panDx, panDy ->
+                if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
+                    bookView?.applyExternalTransform(scaleFactor, focusX, focusY, panDx, panDy)
+                } else {
+                    verticalView?.applyExternalTransform(scaleFactor, focusX, focusY, panDx, panDy)
+                }
+            }
+            onMultiTouchEnd = {
+                if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
+                    bookView?.endExternalTransform()
+                } else {
+                    verticalView?.endExternalTransform()
+                }
+            }
         }
-        
+
         container.addView(drawView)
         inkDrawingView = drawView
 
@@ -815,12 +920,12 @@ class ReaderActivity : AppCompatActivity() {
                 val parsed = parseStrokes(flatData)
                 if (isDrawingMode && inkDrawingView == drawView) {
                     drawView.setInitialStrokes(parsed)
-                    // Clear ink annotations from PDF memory so they are not rendered under our overlay
+                    // Clear ink annotations from PDF memory so they are not rendered under our editable overlay
                     doc.clearInkAnnotations(page)
                     if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
-                        bookView?.refreshAllPages()
+                        bookView?.invalidatePage(page)
                     } else {
-                        verticalView?.refreshAllPages()
+                        verticalView?.invalidatePage(page)
                     }
                 }
             }
@@ -833,6 +938,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun exitDrawingMode() {
         if (!isDrawingMode) return
         isDrawingMode = false
+        isSavingDrawing = false
 
         // Remove InkDrawingView overlay
         inkDrawingView?.let {
@@ -847,11 +953,19 @@ class ReaderActivity : AppCompatActivity() {
         // Hide pen toolbar
         findViewById<View>(R.id.penToolbar).visibility = View.GONE
 
-        // Restore UI bars
-        topBar.visibility = View.VISIBLE
-        bottomBar.visibility = View.VISIBLE
-        uiVisible = true
+        // Keep top/bottom bars hidden so the topBar does not cover freshly drawn strokes near the top.
+        // A single tap anywhere brings the bars back smoothly.
+        setBarsVisible(false, animate = false)
     }
+
+    private fun getInkColorValues(): List<Int> = listOf(
+        ContextCompat.getColor(this, R.color.ink_black),
+        ContextCompat.getColor(this, R.color.ink_red),
+        ContextCompat.getColor(this, R.color.ink_blue),
+        ContextCompat.getColor(this, R.color.ink_green),
+        ContextCompat.getColor(this, R.color.ink_orange),
+        ContextCompat.getColor(this, R.color.ink_purple)
+    )
 
     private fun setupPenToolbar() {
         val toolbar = findViewById<View>(R.id.penToolbar)
@@ -864,71 +978,90 @@ class ReaderActivity : AppCompatActivity() {
         val colorOrange = toolbar.findViewById<FrameLayout>(R.id.colorOrange)
         val colorPurple = toolbar.findViewById<FrameLayout>(R.id.colorPurple)
 
+        val dotViews = listOf(
+            toolbar.findViewById<View>(R.id.dotBlack),
+            toolbar.findViewById<View>(R.id.dotRed),
+            toolbar.findViewById<View>(R.id.dotBlue),
+            toolbar.findViewById<View>(R.id.dotGreen),
+            toolbar.findViewById<View>(R.id.dotOrange),
+            toolbar.findViewById<View>(R.id.dotPurple)
+        )
+
         val sizeThin = toolbar.findViewById<ImageButton>(R.id.sizeThin)
         val sizeMedium = toolbar.findViewById<ImageButton>(R.id.sizeMedium)
         val sizeThick = toolbar.findViewById<ImageButton>(R.id.sizeThick)
 
         val btnUndo = toolbar.findViewById<ImageButton>(R.id.btnUndo)
+        val btnRedo = toolbar.findViewById<ImageButton>(R.id.btnRedo)
         val btnEraser = toolbar.findViewById<ImageButton>(R.id.btnEraser)
         val btnDone = toolbar.findViewById<ImageButton>(R.id.btnDone)
 
-        val drawDot = { sizeDp: Int ->
+        val isDark = settingsStore.darkMode
+        val colors = listOf(colorBlack, colorRed, colorBlue, colorGreen, colorOrange, colorPurple)
+        val colorValues = getInkColorValues()
+
+        // Tint each color dot with its WYSIWYG display color (adapts for Dark Mode)
+        for (i in dotViews.indices) {
+            val displayColor = InkDrawingView.toDisplayColor(colorValues[i], isDark)
+            dotViews[i].backgroundTintList = ColorStateList.valueOf(displayColor)
+        }
+
+        val sizes = listOf(sizeThin, sizeMedium, sizeThick)
+        val sizeValues = listOf(1.5f, 3.5f, 7.0f) // in PDF points
+        val sizeDotDp = listOf(6, 11, 16)
+
+        fun updateSizeDotDrawables(pdfColor: Int) {
+            val displayColor = InkDrawingView.toDisplayColor(pdfColor, isDark)
             val density = resources.displayMetrics.density
             val sizePx = (36 * density).toInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(bitmap)
-            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = ContextCompat.getColor(this@ReaderActivity, R.color.ink_black)
-                style = android.graphics.Paint.Style.FILL
-            }
-            canvas.drawCircle(sizePx / 2f, sizePx / 2f, (sizeDp / 2f) * density, p)
-            android.graphics.drawable.BitmapDrawable(resources, bitmap)
-        }
-
-        sizeThin.setImageDrawable(drawDot(4))
-        sizeMedium.setImageDrawable(drawDot(8))
-        sizeThick.setImageDrawable(drawDot(12))
-
-        val colors = listOf(colorBlack, colorRed, colorBlue, colorGreen, colorOrange, colorPurple)
-        val colorValues = listOf(
-            ContextCompat.getColor(this, R.color.ink_black),
-            ContextCompat.getColor(this, R.color.ink_red),
-            ContextCompat.getColor(this, R.color.ink_blue),
-            ContextCompat.getColor(this, R.color.ink_green),
-            ContextCompat.getColor(this, R.color.ink_orange),
-            ContextCompat.getColor(this, R.color.ink_purple)
-        )
-
-        fun updateSelectedColor(selectedLayout: FrameLayout) {
-            for (c in colors) {
-                if (c == selectedLayout) {
-                    c.setBackgroundResource(R.drawable.bg_color_dot_selected)
-                } else {
-                    c.background = null
+            for (i in sizes.indices) {
+                val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = displayColor
+                    style = android.graphics.Paint.Style.FILL
                 }
+                canvas.drawCircle(sizePx / 2f, sizePx / 2f, (sizeDotDp[i] / 2f) * density, p)
+                sizes[i].setImageDrawable(android.graphics.drawable.BitmapDrawable(resources, bitmap))
             }
         }
+
+        fun updateSelectedColor(index: Int) {
+            for (i in colors.indices) {
+                colors[i].setBackgroundResource(if (i == index) R.drawable.bg_color_dot_selected else 0)
+            }
+        }
+
+        fun updateSelectedSize(index: Int) {
+            for (i in sizes.indices) {
+                sizes[i].setBackgroundResource(if (i == index) R.drawable.bg_color_dot_selected else 0)
+            }
+        }
+
+        fun updateHistoryButtons() {
+            val canUndo = inkDrawingView?.canUndo() == true
+            val canRedo = inkDrawingView?.canRedo() == true
+            btnUndo.isEnabled = canUndo
+            btnUndo.alpha = if (canUndo) 1f else 0.32f
+            btnRedo.isEnabled = canRedo
+            btnRedo.alpha = if (canRedo) 1f else 0.32f
+        }
+
+        inkDrawingView?.onHistoryChanged = { updateHistoryButtons() }
+        updateHistoryButtons()
 
         for (i in colors.indices) {
             val layout = colors[i]
             val value = colorValues[i]
             layout.setOnClickListener {
+                selectedPenColorIndex = i
                 inkDrawingView?.penColor = value
                 inkDrawingView?.isEraserMode = false
                 btnEraser.isSelected = false
                 btnEraser.setBackgroundResource(0)
-                updateSelectedColor(layout)
-            }
-        }
-        
-        updateSelectedColor(colorBlack)
-
-        val sizes = listOf(sizeThin, sizeMedium, sizeThick)
-        val sizeValues = listOf(1.5f, 3.5f, 7.0f) // in PDF points
-
-        fun updateSelectedSize(selectedBtn: ImageButton) {
-            for (s in sizes) {
-                s.setBackgroundResource(if (s == selectedBtn) R.drawable.bg_color_dot_selected else 0)
+                updateSelectedColor(i)
+                updateSelectedSize(selectedPenSizeIndex)
+                updateSizeDotDrawables(value)
             }
         }
 
@@ -936,33 +1069,46 @@ class ReaderActivity : AppCompatActivity() {
             val btn = sizes[i]
             val value = sizeValues[i]
             btn.setOnClickListener {
+                selectedPenSizeIndex = i
                 inkDrawingView?.penSize = value
                 inkDrawingView?.isEraserMode = false
                 btnEraser.isSelected = false
                 btnEraser.setBackgroundResource(0)
-                updateSelectedSize(btn)
+                updateSelectedColor(selectedPenColorIndex)
+                updateSelectedSize(i)
             }
         }
-        updateSelectedSize(sizeMedium)
+
+        // Apply remembered color & size
+        btnEraser.isSelected = false
+        btnEraser.setBackgroundResource(0)
+        updateSelectedColor(selectedPenColorIndex)
+        updateSelectedSize(selectedPenSizeIndex)
+        updateSizeDotDrawables(colorValues[selectedPenColorIndex])
 
         btnUndo.setOnClickListener {
             inkDrawingView?.undo()
+        }
+
+        btnRedo.setOnClickListener {
+            inkDrawingView?.redo()
         }
 
         btnEraser.setOnClickListener {
             val eraserOn = !(inkDrawingView?.isEraserMode ?: false)
             inkDrawingView?.isEraserMode = eraserOn
             btnEraser.isSelected = eraserOn
-            btnEraser.setBackgroundResource(if (eraserOn) R.drawable.bg_color_dot_selected else 0)
-            
+            btnEraser.setBackgroundResource(if (eraserOn) R.drawable.bg_tool_active else 0)
+
             if (eraserOn) {
                 for (c in colors) c.background = null
                 for (s in sizes) s.background = null
             } else {
-                updateSelectedColor(colorBlack)
-                updateSelectedSize(sizeMedium)
-                inkDrawingView?.penColor = colorValues[0]
-                inkDrawingView?.penSize = sizeValues[1]
+                // Restore previously chosen color & size instead of resetting to black/medium
+                inkDrawingView?.penColor = colorValues[selectedPenColorIndex]
+                inkDrawingView?.penSize = sizeValues[selectedPenSizeIndex]
+                updateSelectedColor(selectedPenColorIndex)
+                updateSelectedSize(selectedPenSizeIndex)
             }
         }
 
@@ -972,83 +1118,92 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun saveDrawingAndExit() {
-        val strokes = inkDrawingView?.getStrokes() ?: run {
+        if (isSavingDrawing) return
+        val drawView = inkDrawingView ?: run {
             exitDrawingMode()
             return
         }
-        
-        val page = getCurrentReaderPage()
+        isSavingDrawing = true
+
+        val strokes = drawView.getStrokes().toList()
+        val page = drawView.pageNumber
 
         lifecycleScope.launch {
-            val doc = pdfDocument ?: return@launch
-            
-            // Clear existing ink annotations on this page first
-            doc.clearInkAnnotations(page)
-
-            if (strokes.isEmpty()) {
-                // If user erased everything, just save and exit
-                doc.saveDocument()
-                if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
-                    bookView?.refreshAllPages()
-                } else {
-                    verticalView?.refreshAllPages()
-                }
+            val doc = pdfDocument
+            if (doc == null) {
                 exitDrawingMode()
                 return@launch
             }
 
-            // Group strokes by color and width to write them
-            val groups = strokes.groupBy { Pair(it.color, it.width) }
+            // Clear existing ink annotations on this page first
+            doc.clearInkAnnotations(page)
+
             var allOk = true
-            for ((key, strokeGroup) in groups) {
-                val color = key.first
-                val width = key.second
-                val totalPointsCount = strokeGroup.sumOf { it.points.size }
-                if (totalPointsCount == 0) continue
+            if (strokes.isNotEmpty()) {
+                // Group strokes by color and width to write them
+                val groups = strokes.groupBy { Pair(it.color, it.width) }
+                for ((key, strokeGroup) in groups) {
+                    val color = key.first
+                    val width = key.second
+                    val totalPointsCount = strokeGroup.sumOf { it.points.size }
+                    if (totalPointsCount == 0) continue
 
-                val pointsArray = FloatArray(totalPointsCount * 2)
-                val strokeLengthsArray = IntArray(strokeGroup.size)
+                    val pointsArray = FloatArray(totalPointsCount * 2)
+                    val strokeLengthsArray = IntArray(strokeGroup.size)
 
-                var pIdx = 0
-                for (sIdx in strokeGroup.indices) {
-                    val stroke = strokeGroup[sIdx]
-                    strokeLengthsArray[sIdx] = stroke.points.size
-                    for (pt in stroke.points) {
-                        pointsArray[pIdx * 2] = pt.x
-                        pointsArray[pIdx * 2 + 1] = pt.y
-                        pIdx++
+                    var pIdx = 0
+                    for (sIdx in strokeGroup.indices) {
+                        val stroke = strokeGroup[sIdx]
+                        strokeLengthsArray[sIdx] = stroke.points.size
+                        for (pt in stroke.points) {
+                            pointsArray[pIdx * 2] = pt.x
+                            pointsArray[pIdx * 2 + 1] = pt.y
+                            pIdx++
+                        }
+                    }
+
+                    val ok = doc.addInkAnnotation(
+                        pageNumber = page,
+                        points = pointsArray,
+                        strokeLengths = strokeLengthsArray,
+                        color = color,
+                        opacity = 1.0f,
+                        strokeWidth = width
+                    )
+                    if (!ok) {
+                        allOk = false
                     }
                 }
-
-                val ok = doc.addInkAnnotation(
-                    pageNumber = page,
-                    points = pointsArray,
-                    strokeLengths = strokeLengthsArray,
-                    color = color,
-                    opacity = 1.0f,
-                    strokeWidth = width
-                )
-                if (!ok) {
-                    allOk = false
-                }
             }
 
-            if (allOk) {
-                doc.saveDocument()
-                if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
-                    bookView?.refreshAllPages()
-                } else {
-                    verticalView?.refreshAllPages()
+            val saved = if (allOk) doc.saveDocument() else false
+            if (!allOk || !saved) {
+                Toast.makeText(this@ReaderActivity, R.string.ink_save_failed, Toast.LENGTH_SHORT).show()
+            }
+
+            // Keep InkDrawingView visible until the updated page bitmap finishes rendering to avoid flicker
+            var finished = false
+            val finishOnce = {
+                if (!finished) {
+                    finished = true
+                    exitDrawingMode()
                 }
             }
-            exitDrawingMode()
+            if (currentMode == SettingsStore.DISPLAY_MODE_BOOK) {
+                bookView?.invalidatePage(page, finishOnce) ?: finishOnce()
+            } else {
+                verticalView?.invalidatePage(page, finishOnce) ?: finishOnce()
+            }
+            // Fallback in case the page wasn't currently visible/rendered
+            delay(600)
+            finishOnce()
         }
     }
 
     private fun parseStrokes(flatData: FloatArray): List<InkDrawingView.Stroke> {
         val list = mutableListOf<InkDrawingView.Stroke>()
         var idx = 0
-        while (idx < flatData.size) {
+        while (idx + 4 < flatData.size) {
             val count = flatData[idx].toInt()
             val r = flatData[idx + 1]
             val g = flatData[idx + 2]
