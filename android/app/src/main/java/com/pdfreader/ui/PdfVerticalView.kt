@@ -28,7 +28,9 @@ class PdfVerticalView @JvmOverloads constructor(
     interface Listener {
         fun onPageVisible(page: Int)
         fun onPageTap()
+        fun onSelectionDragStarted()
         fun onSelectionFinished(page: Int, quads: FloatArray, text: String)
+        fun onSelectionCleared()
     }
 
     var listener: Listener? = null
@@ -71,7 +73,12 @@ class PdfVerticalView @JvmOverloads constructor(
     private var panX = 0f
     private var pinchInProgress = false
 
+    private enum class DragHandle { NONE, START, END }
+
     private var selectionActive = false
+    private var draggingHandle = DragHandle.NONE
+    private var dragGrabOffsetX = 0f
+    private var dragGrabOffsetY = 0f
     private var selectionPage = -1
     private val selectionStart = PointF()
     private val selectionEnd = PointF()
@@ -80,11 +87,16 @@ class PdfVerticalView @JvmOverloads constructor(
     private val selectionMode = PdfDocument.SELECT_WORDS
 
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(220, 247, 122, 12) // orange_500
+        color = Color.argb(240, 247, 122, 12) // orange_500
         style = Paint.Style.FILL
     }
-    private val handleRadius = 10f // dp, converted in init
+    private val handleStemPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(240, 247, 122, 12)
+        style = Paint.Style.STROKE
+    }
+    private val handleRadius = 9f // dp, converted in init
     private var handleRadiusPx = 0f
+    private var handleHitRadiusPx = 0f
 
     // Track last visible range to avoid evicting every frame
     private var lastEvictFirst = -1
@@ -189,6 +201,9 @@ class PdfVerticalView @JvmOverloads constructor(
                 updateSelection(e2.x, e2.y)
                 return true
             }
+            if (selectionQuads != null) {
+                clearSelection()
+            }
             if (isZoomed()) {
                 panX -= dx
                 clampPanX()
@@ -217,7 +232,10 @@ class PdfVerticalView @JvmOverloads constructor(
         setWillNotDraw(false)
         setBackgroundColor(canvasBackgroundColor)
         selectionPaint.style = Paint.Style.FILL
-        handleRadiusPx = handleRadius * resources.displayMetrics.density
+        val density = resources.displayMetrics.density
+        handleRadiusPx = handleRadius * density
+        handleHitRadiusPx = 32f * density
+        handleStemPaint.strokeWidth = 2f * density
     }
 
     override fun onMeasure(wSpec: Int, hSpec: Int) =
@@ -369,10 +387,15 @@ class PdfVerticalView @JvmOverloads constructor(
         val baseX = pageX.toFloat()
         val baseY = pageY.toFloat()
         val count = quads.size / 8
-        var firstLeft = Float.MAX_VALUE
-        var firstTop = Float.MAX_VALUE
-        var lastRight = Float.MIN_VALUE
-        var lastBottom = Float.MIN_VALUE
+        if (count <= 0) return
+
+        var firstLeft = 0f
+        var firstTop = 0f
+        var firstBottom = 0f
+        var lastRight = 0f
+        var lastTop = 0f
+        var lastBottom = 0f
+
         for (i in 0 until count) {
             val o = i * 8
             val ulx = baseX + quads[o + 0] * zoom
@@ -392,17 +415,89 @@ class PdfVerticalView @JvmOverloads constructor(
             selectionPath.close()
             canvas.drawPath(selectionPath, selectionPaint)
 
-            if (i == 0) { firstLeft = ulx; firstTop = uly }
-            if (i == count - 1) { lastRight = lrx; lastBottom = lry }
+            if (i == 0) {
+                firstLeft = ulx
+                firstTop = uly
+                firstBottom = lly
+            }
+            if (i == count - 1) {
+                lastRight = lrx
+                lastTop = ury
+                lastBottom = lry
+            }
         }
-        // Draw handles
-        if (count > 0) {
-            canvas.drawCircle(firstLeft, firstTop - handleRadiusPx, handleRadiusPx, handlePaint)
-            canvas.drawCircle(lastRight, lastBottom + handleRadiusPx, handleRadiusPx, handlePaint)
-        }
+
+        // Draw Kindle/Android-style teardrop handles below both endpoints so thumbs never block text
+        val r = handleRadiusPx
+        // Start handle (points up-right to firstLeft, firstBottom)
+        canvas.drawLine(firstLeft, firstTop, firstLeft, firstBottom, handleStemPaint)
+        val startCx = firstLeft - r
+        val startCy = firstBottom + r
+        canvas.drawCircle(startCx, startCy, r, handlePaint)
+        canvas.drawRect(startCx, firstBottom, firstLeft, startCy, handlePaint)
+
+        // End handle (points up-left to lastRight, lastBottom)
+        canvas.drawLine(lastRight, lastTop, lastRight, lastBottom, handleStemPaint)
+        val endCx = lastRight + r
+        val endCy = lastBottom + r
+        canvas.drawCircle(endCx, endCy, r, handlePaint)
+        canvas.drawRect(lastRight, lastBottom, endCx, endCy, handlePaint)
     }
 
     private data class PagePoint(val page: Int, val x: Float, val y: Float)
+
+    private data class HandleGeometry(
+        val startCenterX: Float, val startCenterY: Float,
+        val startTextX: Float, val startTextY: Float,
+        val endCenterX: Float, val endCenterY: Float,
+        val endTextX: Float, val endTextY: Float
+    )
+
+    private fun computeHandleGeometry(): HandleGeometry? {
+        val quads = selectionQuads ?: return null
+        val page = selectionPage
+        if (page < 0 || quads.size < 8) return null
+        val t = getPageTransform(page) ?: return null
+        val r = handleRadiusPx
+        val count = quads.size / 8
+        val lastO = (count - 1) * 8
+
+        val firstLeft = t.offsetX + quads[0] * t.scale
+        val firstTop = t.offsetY + quads[1] * t.scale
+        val firstBottom = t.offsetY + quads[5] * t.scale
+
+        val lastRight = t.offsetX + quads[lastO + 6] * t.scale
+        val lastTop = t.offsetY + quads[lastO + 3] * t.scale
+        val lastBottom = t.offsetY + quads[lastO + 7] * t.scale
+
+        return HandleGeometry(
+            startCenterX = firstLeft - r,
+            startCenterY = firstBottom + r,
+            startTextX = firstLeft,
+            startTextY = (firstTop + firstBottom) * 0.5f,
+            endCenterX = lastRight + r,
+            endCenterY = lastBottom + r,
+            endTextX = lastRight,
+            endTextY = (lastTop + lastBottom) * 0.5f
+        )
+    }
+
+    private fun hitTestHandle(x: Float, y: Float): DragHandle {
+        val g = computeHandleGeometry() ?: return DragHandle.NONE
+        val distStart = kotlin.math.hypot(x - g.startCenterX, y - g.startCenterY)
+        val distEnd = kotlin.math.hypot(x - g.endCenterX, y - g.endCenterY)
+        val minDist = minOf(distStart, distEnd)
+        if (minDist > handleHitRadiusPx) return DragHandle.NONE
+        return if (distStart <= distEnd) {
+            dragGrabOffsetX = g.startTextX - x
+            dragGrabOffsetY = g.startTextY - y
+            DragHandle.START
+        } else {
+            dragGrabOffsetX = g.endTextX - x
+            dragGrabOffsetY = g.endTextY - y
+            DragHandle.END
+        }
+    }
 
     private fun startSelection(x: Float, y: Float) {
         if (pinchInProgress || scaleDetector.isInProgress) return
@@ -410,19 +505,31 @@ class PdfVerticalView @JvmOverloads constructor(
         if (selectionActive || selectionQuads != null) clearSelection()
         val point = mapViewPointToPage(x, y) ?: return
         selectionActive = true
+        draggingHandle = DragHandle.NONE
         selectionPage = point.page
         selectionStart.set(point.x, point.y)
         selectionEnd.set(point.x, point.y)
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        listener?.onSelectionDragStarted()
         updateSelectionQuads()
         invalidate()
     }
 
     private fun updateSelection(x: Float, y: Float) {
         if (!selectionActive) return
-        val point = mapViewPointToPage(x, y) ?: return
-        if (point.page != selectionPage) return
+        val point = mapViewPointToSpecificPage(x, y, selectionPage) ?: return
         selectionEnd.set(point.x, point.y)
+        updateSelectionQuads()
+    }
+
+    private fun updateHandleDrag(x: Float, y: Float) {
+        if (draggingHandle == DragHandle.NONE || selectionPage < 0) return
+        val point = mapViewPointToSpecificPage(x + dragGrabOffsetX, y + dragGrabOffsetY, selectionPage) ?: return
+        when (draggingHandle) {
+            DragHandle.START -> selectionStart.set(point.x, point.y)
+            DragHandle.END -> selectionEnd.set(point.x, point.y)
+            DragHandle.NONE -> return
+        }
         updateSelectionQuads()
     }
 
@@ -435,7 +542,9 @@ class PdfVerticalView @JvmOverloads constructor(
         selectionJob?.cancel()
         selectionJob = scope.launch {
             val quads = fetch(page, start.x, start.y, end.x, end.y, selectionMode)
-            selectionQuads = quads?.takeIf { it.isNotEmpty() }
+            if (quads != null && quads.isNotEmpty()) {
+                selectionQuads = quads
+            }
             invalidate()
         }
     }
@@ -454,6 +563,7 @@ class PdfVerticalView @JvmOverloads constructor(
         val start = PointF(selectionStart.x, selectionStart.y)
         val end = PointF(selectionEnd.x, selectionEnd.y)
         selectionActive = false
+        draggingHandle = DragHandle.NONE
         selectionJob?.cancel()
         selectionJob = scope.launch {
             val quads = fetch(page, start.x, start.y, end.x, end.y, selectionMode)
@@ -462,17 +572,30 @@ class PdfVerticalView @JvmOverloads constructor(
                 return@launch
             }
             selectionQuads = quads
+            // Normalize endpoints to the true visual first/last quad edges so further handle drags
+            // behave predictably even after start/end crossover.
+            val count = quads.size / 8
+            if (count > 0) {
+                val lastO = (count - 1) * 8
+                selectionStart.set(quads[0], (quads[1] + quads[5]) * 0.5f)
+                selectionEnd.set(quads[lastO + 6], (quads[lastO + 3] + quads[lastO + 7]) * 0.5f)
+            }
             val text = copySelectionText?.invoke(page, start.x, start.y, end.x, end.y, selectionMode) ?: ""
             listener?.onSelectionFinished(page, quads, text)
             invalidate()
         }
     }
 
-    fun clearSelection() {
+    fun clearSelection(notifyListener: Boolean = true) {
+        val hadSelection = selectionActive || draggingHandle != DragHandle.NONE || selectionQuads != null
         selectionActive = false
+        draggingHandle = DragHandle.NONE
         selectionPage = -1
         selectionQuads = null
         selectionJob?.cancel()
+        if (hadSelection && notifyListener) {
+            listener?.onSelectionCleared()
+        }
         invalidate()
     }
 
@@ -522,6 +645,14 @@ class PdfVerticalView @JvmOverloads constructor(
             pageRenderedCallbacks.remove(page)
             invalidate()
         }
+    }
+
+    private fun mapViewPointToSpecificPage(x: Float, y: Float, page: Int): PagePoint? {
+        val t = getPageTransform(page) ?: return null
+        if (t.scale <= 0f) return null
+        val pdfX = ((x - t.offsetX) / t.scale).coerceIn(0f, t.pageWidth)
+        val pdfY = ((y - t.offsetY) / t.scale).coerceIn(0f, t.pageHeight)
+        return PagePoint(page, pdfX, pdfY)
     }
 
     private fun mapViewPointToPage(x: Float, y: Float): PagePoint? {
@@ -646,12 +777,40 @@ class PdfVerticalView @JvmOverloads constructor(
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!touchEnabled) return false
-        if (e.action == MotionEvent.ACTION_DOWN) scroller.forceFinished(true)
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            scroller.forceFinished(true)
+            // Check if the user grabbed one of the selection adjustment handles
+            if (!selectionActive && selectionQuads != null) {
+                val hit = hitTestHandle(e.x, e.y)
+                if (hit != DragHandle.NONE) {
+                    draggingHandle = hit
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    listener?.onSelectionDragStarted()
+                    return true
+                }
+            }
+        }
 
-        // When selection is active, handle MOVE directly — GestureDetector
+        // Handle active drag of a start/end selection handle
+        if (draggingHandle != DragHandle.NONE) {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    updateHandleDrag(e.x, e.y)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    finishSelection()
+                    return true
+                }
+            }
+            return true
+        }
+
+        // When initial long-press selection is active, handle MOVE directly — GestureDetector
         // does NOT forward onScroll events after onLongPress.
         if (selectionActive) {
-            when (e.action) {
+            when (e.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
                     updateSelection(e.x, e.y)
                     return true

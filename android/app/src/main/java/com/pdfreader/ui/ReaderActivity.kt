@@ -30,14 +30,23 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import android.graphics.Typeface
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.pdfreader.R
 import com.pdfreader.core.PdfDocument
 import com.pdfreader.data.AnnotationStore
 import com.pdfreader.data.BookmarkStore
+import com.pdfreader.data.DictionaryEntry
+import com.pdfreader.data.DictionaryLookupResult
+import com.pdfreader.data.DictionaryRepository
+import com.pdfreader.data.DictionarySource
 import com.pdfreader.data.SettingsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +82,7 @@ class ReaderActivity : AppCompatActivity() {
     private val bookmarkStore by lazy { BookmarkStore(this) }
     private val settingsStore by lazy { SettingsStore(this) }
     private val annotationStore by lazy { AnnotationStore(this) }
+    private val dictionaryRepository by lazy { DictionaryRepository(this) }
 
     private var verticalView: PdfVerticalView? = null
     private var bookView: PdfBookView? = null
@@ -106,6 +116,8 @@ class ReaderActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (isDrawingMode) {
                     saveDrawingAndExit()
+                } else if (selectionPopup != null) {
+                    clearSelectionOverlays()
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -245,9 +257,11 @@ class ReaderActivity : AppCompatActivity() {
             view.listener = object : PdfBookView.Listener {
                 override fun onPageChanged(page: Int) = updatePageIndicator(page)
                 override fun onPageTap() = onTap()
+                override fun onSelectionDragStarted() = dismissSelectionPopup()
                 override fun onSelectionFinished(page: Int, quads: FloatArray, text: String) {
                     showSelectionActions(page, quads, text)
                 }
+                override fun onSelectionCleared() = dismissSelectionPopup()
             }
             container.addView(view)
             bookView = view
@@ -260,14 +274,16 @@ class ReaderActivity : AppCompatActivity() {
             view.maxPageWidth = doc.maxWidth
             view.getPageSize = { page -> doc.getPageSize(page) }
             view.renderPage = { page, w, h, zoom, reused -> doc.renderPage(page, w, h, zoom, reused) }
-            view.getSelectionQuads = { page, ax, ay, bx, by, mode -> doc.getSelectionQuads(page, ax, ay, bx, by, mode) }
-            view.copySelectionText = { page, ax, ay, bx, by, mode -> doc.copySelectionText(page, ax, ay, bx, by, mode) }
+            view.getSelectionQuads = { page, ax, ay, bx, by, selMode -> doc.getSelectionQuads(page, ax, ay, bx, by, selMode) }
+            view.copySelectionText = { page, ax, ay, bx, by, selMode -> doc.copySelectionText(page, ax, ay, bx, by, selMode) }
             view.listener = object : PdfVerticalView.Listener {
                 override fun onPageVisible(page: Int) = updatePageIndicator(page)
                 override fun onPageTap() = onTap()
+                override fun onSelectionDragStarted() = dismissSelectionPopup()
                 override fun onSelectionFinished(page: Int, quads: FloatArray, text: String) {
                     showSelectionActions(page, quads, text)
                 }
+                override fun onSelectionCleared() = dismissSelectionPopup()
             }
             container.addView(view)
             verticalView = view
@@ -486,20 +502,29 @@ class ReaderActivity : AppCompatActivity() {
             toolbarView,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
-            false // not focusable — lets touches pass through to the view for dismissal
+            false // non-focusable so touches reach selection handles smoothly
         )
-        popup.isOutsideTouchable = true
+        // Keep isOutsideTouchable = false so touching the start/end handles drags them
+        // instead of prematurely dismissing the popup and clearing the selection.
+        popup.isOutsideTouchable = false
         popup.elevation = 12f * resources.displayMetrics.density
-        popup.setOnDismissListener { clearSelectionOverlays() }
 
+        val btnDefine = toolbarView.findViewById<View>(R.id.btnDefine)
+        val dividerDefine = toolbarView.findViewById<View>(R.id.dividerDefine)
+        val showDefine = DictionaryRepository.isSingleWord(text)
+        btnDefine.visibility = if (showDefine) View.VISIBLE else View.GONE
+        dividerDefine.visibility = if (showDefine) View.VISIBLE else View.GONE
+
+        btnDefine.setOnClickListener {
+            dismissSelectionPopup()
+            showDictionarySheet(page, quads, text)
+        }
         toolbarView.findViewById<View>(R.id.btnCopy).setOnClickListener {
             copyToClipboard(text)
-            dismissSelectionPopup()
             clearSelectionOverlays()
         }
         toolbarView.findViewById<View>(R.id.btnHighlight).setOnClickListener {
             applyHighlight(page, quads, text)
-            dismissSelectionPopup()
             clearSelectionOverlays()
         }
 
@@ -512,14 +537,15 @@ class ReaderActivity : AppCompatActivity() {
             verticalView?.getSelectionScreenBounds()
         }
 
-        // Measure to know the popup dimensions
         toolbarView.measure(
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val popupW = toolbarView.measuredWidth
         val popupH = toolbarView.measuredHeight
-        val margin = (8 * resources.displayMetrics.density).toInt()
+        val density = resources.displayMetrics.density
+        val margin = (10 * density).toInt()
+        val handleClearance = (26 * density).toInt()
 
         if (bounds != null) {
             val anchorView = (bookView ?: verticalView) as View
@@ -532,19 +558,276 @@ class ReaderActivity : AppCompatActivity() {
             var x = centerX - popupW / 2
             var y = topY - popupH - margin
 
-            // Clamp to screen
             val screenW = resources.displayMetrics.widthPixels
             x = x.coerceIn(margin, (screenW - popupW - margin).coerceAtLeast(margin))
             if (y < margin) {
-                // Show below selection if not enough room above
-                y = loc[1] + bounds.bottom.toInt() + margin
+                // Place cleanly below the teardrop handles when selection is near top of screen
+                y = loc[1] + bounds.bottom.toInt() + handleClearance
             }
 
             popup.showAtLocation(anchorView, Gravity.NO_GRAVITY, x, y)
         } else {
-            // Fallback: center at top of container
-            popup.showAtLocation(container, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, margin + (56 * resources.displayMetrics.density).toInt())
+            popup.showAtLocation(container, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, margin + (56 * density).toInt())
         }
+    }
+
+    private fun showDictionarySheet(page: Int, quads: FloatArray, selectedText: String) {
+        val word = DictionaryRepository.normalizeWord(selectedText)
+        if (word.isBlank()) {
+            clearSelectionOverlays()
+            return
+        }
+
+        val dialog = BottomSheetDialog(this)
+        val view = LayoutInflater.from(this).inflate(R.layout.sheet_dictionary, null)
+        dialog.setContentView(view)
+        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        dialog.behavior.skipCollapsed = true
+
+        val dictWord = view.findViewById<TextView>(R.id.dictWord)
+        val dictLemma = view.findViewById<TextView>(R.id.dictLemma)
+        val dictLangToggle = view.findViewById<TextView>(R.id.dictLangToggle)
+        val dictMetaRow = view.findViewById<View>(R.id.dictMetaRow)
+        val dictPos = view.findViewById<TextView>(R.id.dictPos)
+        val dictPhonetic = view.findViewById<TextView>(R.id.dictPhonetic)
+        val dictSource = view.findViewById<TextView>(R.id.dictSource)
+        val dictInflectionNote = view.findViewById<TextView>(R.id.dictInflectionNote)
+        val dictLoading = view.findViewById<View>(R.id.dictLoading)
+        val dictErrorContainer = view.findViewById<View>(R.id.dictErrorContainer)
+        val dictErrorText = view.findViewById<TextView>(R.id.dictErrorText)
+        val dictRetryBtn = view.findViewById<View>(R.id.dictRetryBtn)
+        val dictScroll = view.findViewById<View>(R.id.dictScroll)
+        val dictSensesContainer = view.findViewById<LinearLayout>(R.id.dictSensesContainer)
+        val dictBtnCopy = view.findViewById<View>(R.id.dictBtnCopy)
+        val dictBtnHighlight = view.findViewById<View>(R.id.dictBtnHighlight)
+        val dictOfflineStatus = view.findViewById<TextView>(R.id.dictOfflineStatus)
+        val dictOfflineAction = view.findViewById<TextView>(R.id.dictOfflineAction)
+        val dictOfflineProgress = view.findViewById<ProgressBar>(R.id.dictOfflineProgress)
+
+        dictWord.text = word
+
+        var currentPref = settingsStore.dictionaryLanguage
+        var activeResolvedLang = if (currentPref == SettingsStore.DICT_LANG_EN) {
+            SettingsStore.DICT_LANG_EN
+        } else {
+            SettingsStore.DICT_LANG_PT
+        }
+        var lookupJob: Job? = null
+        var downloadJob: Job? = null
+
+        fun updateLangLabel() {
+            dictLangToggle.text = when (currentPref) {
+                SettingsStore.DICT_LANG_PT -> getString(R.string.dict_lang_pt)
+                SettingsStore.DICT_LANG_EN -> getString(R.string.dict_lang_en)
+                else -> getString(R.string.dict_lang_auto)
+            }
+        }
+
+        fun updateOfflineFooter() {
+            val lang = activeResolvedLang
+            val langLabel = lang.uppercase()
+            val installed = dictionaryRepository.offlineManager.isInstalled(lang)
+            if (downloadJob?.isActive == true) {
+                dictOfflineAction.visibility = View.GONE
+                dictOfflineProgress.visibility = View.VISIBLE
+                return
+            }
+            dictOfflineProgress.visibility = View.GONE
+            dictOfflineAction.visibility = View.VISIBLE
+            if (installed) {
+                val sizeMb = dictionaryRepository.offlineManager.getInstalledSizeMb(lang) ?: 0f
+                dictOfflineStatus.text = getString(R.string.dict_offline_installed, langLabel, sizeMb)
+                dictOfflineAction.text = getString(R.string.dict_offline_remove)
+            } else {
+                dictOfflineStatus.text = getString(R.string.dict_offline_available, langLabel)
+                dictOfflineAction.text = getString(R.string.dict_offline_download)
+            }
+        }
+
+        fun renderEntry(entry: DictionaryEntry) {
+            activeResolvedLang = entry.language
+            updateOfflineFooter()
+
+            dictLoading.visibility = View.GONE
+            dictErrorContainer.visibility = View.GONE
+            dictScroll.visibility = View.VISIBLE
+
+            if (!entry.lemma.equals(entry.query, ignoreCase = true)) {
+                dictLemma.text = "→ ${entry.lemma}"
+                dictLemma.visibility = View.VISIBLE
+            } else {
+                dictLemma.visibility = View.GONE
+            }
+
+            val hasPos = !entry.partOfSpeech.isNullOrBlank()
+            val hasPhonetic = !entry.phonetic.isNullOrBlank()
+            dictPos.text = entry.partOfSpeech.orEmpty()
+            dictPos.visibility = if (hasPos) View.VISIBLE else View.GONE
+            dictPhonetic.text = entry.phonetic.orEmpty()
+            dictPhonetic.visibility = if (hasPhonetic) View.VISIBLE else View.GONE
+            dictSource.text = when (entry.source) {
+                DictionarySource.OFFLINE -> getString(R.string.dict_source_offline)
+                DictionarySource.CACHE -> getString(R.string.dict_source_cache)
+                DictionarySource.ONLINE -> getString(R.string.dict_source_online)
+            }
+            dictMetaRow.visibility = View.VISIBLE
+
+            if (!entry.inflectionNote.isNullOrBlank()) {
+                dictInflectionNote.text = entry.inflectionNote
+                dictInflectionNote.visibility = View.VISIBLE
+            } else {
+                dictInflectionNote.visibility = View.GONE
+            }
+
+            dictSensesContainer.removeAllViews()
+            val density = resources.displayMetrics.density
+            val onSurfaceTv = TypedValue()
+            theme.resolveAttribute(com.google.android.material.R.attr.colorOnSurface, onSurfaceTv, true)
+            val onSurfaceVarTv = TypedValue()
+            theme.resolveAttribute(com.google.android.material.R.attr.colorOnSurfaceVariant, onSurfaceVarTv, true)
+
+            entry.senses.forEachIndexed { idx, sense ->
+                val defTv = TextView(this).apply {
+                    text = "${idx + 1}. ${sense.definition}"
+                    textSize = 15f
+                    setTextColor(onSurfaceTv.data)
+                    setLineSpacing(3f * density, 1f)
+                    setPadding(0, if (idx == 0) 0 else (10 * density).toInt(), 0, 0)
+                }
+                dictSensesContainer.addView(defTv)
+
+                if (!sense.example.isNullOrBlank()) {
+                    val exTv = TextView(this).apply {
+                        text = "“${sense.example}”"
+                        textSize = 13.5f
+                        setTypeface(null, Typeface.ITALIC)
+                        setTextColor(onSurfaceVarTv.data)
+                        setPadding((14 * density).toInt(), (3 * density).toInt(), 0, 0)
+                    }
+                    dictSensesContainer.addView(exTv)
+                }
+            }
+        }
+
+        fun performLookup() {
+            lookupJob?.cancel()
+            dictLoading.visibility = View.VISIBLE
+            dictScroll.visibility = View.GONE
+            dictErrorContainer.visibility = View.GONE
+            dictMetaRow.visibility = View.GONE
+            dictLemma.visibility = View.GONE
+            dictInflectionNote.visibility = View.GONE
+
+            lookupJob = lifecycleScope.launch {
+                val contextSample = try {
+                    // Sample a small block of text on the current page to improve Auto PT/EN detection
+                    val size = pdfDocument?.getPageSize(page)
+                    if (size != null) {
+                        pdfDocument?.copySelectionText(page, 0f, 0f, size.first, size.second * 0.35f, PdfDocument.SELECT_LINES)
+                            ?.take(400) ?: ""
+                    } else ""
+                } catch (_: Exception) { "" }
+
+                when (val result = dictionaryRepository.lookup(word, currentPref, contextSample)) {
+                    is DictionaryLookupResult.Found -> renderEntry(result.entry)
+                    is DictionaryLookupResult.NoConnection -> {
+                        dictLoading.visibility = View.GONE
+                        dictErrorContainer.visibility = View.VISIBLE
+                        dictErrorText.text = getString(R.string.dictionary_no_connection)
+                        dictRetryBtn.visibility = View.VISIBLE
+                        updateOfflineFooter()
+                    }
+                    is DictionaryLookupResult.NotFound -> {
+                        dictLoading.visibility = View.GONE
+                        dictErrorContainer.visibility = View.VISIBLE
+                        dictErrorText.text = getString(R.string.dictionary_not_found, word)
+                        dictRetryBtn.visibility = View.GONE
+                        if (result.triedLanguages.isNotEmpty()) {
+                            activeResolvedLang = result.triedLanguages.first()
+                        }
+                        updateOfflineFooter()
+                    }
+                }
+            }
+        }
+
+        dictLangToggle.setOnClickListener {
+            currentPref = when (currentPref) {
+                SettingsStore.DICT_LANG_AUTO -> SettingsStore.DICT_LANG_PT
+                SettingsStore.DICT_LANG_PT -> SettingsStore.DICT_LANG_EN
+                else -> SettingsStore.DICT_LANG_AUTO
+            }
+            settingsStore.dictionaryLanguage = currentPref
+            if (currentPref != SettingsStore.DICT_LANG_AUTO) {
+                activeResolvedLang = currentPref
+            }
+            updateLangLabel()
+            updateOfflineFooter()
+            performLookup()
+        }
+
+        dictRetryBtn.setOnClickListener { performLookup() }
+
+        dictBtnCopy.setOnClickListener {
+            copyToClipboard(selectedText)
+            dialog.dismiss()
+        }
+
+        dictBtnHighlight.setOnClickListener {
+            applyHighlight(page, quads, selectedText)
+            dialog.dismiss()
+        }
+
+        dictOfflineAction.setOnClickListener {
+            val lang = activeResolvedLang
+            val langLabel = lang.uppercase()
+            if (dictionaryRepository.offlineManager.isInstalled(lang)) {
+                dictionaryRepository.offlineManager.deletePack(lang)
+                Toast.makeText(this, R.string.dict_offline_removed, Toast.LENGTH_SHORT).show()
+                updateOfflineFooter()
+            } else {
+                downloadJob?.cancel()
+                dictOfflineProgress.progress = 0
+                dictOfflineProgress.visibility = View.VISIBLE
+                dictOfflineAction.visibility = View.GONE
+                dictOfflineStatus.text = getString(R.string.dict_offline_downloading, langLabel, 0)
+                downloadJob = lifecycleScope.launch {
+                    val res = dictionaryRepository.offlineManager.downloadPack(lang) { pct ->
+                        runOnUiThread {
+                            dictOfflineProgress.progress = pct
+                            dictOfflineStatus.text = getString(R.string.dict_offline_downloading, langLabel, pct)
+                        }
+                    }
+                    if (res.isSuccess) {
+                        Toast.makeText(
+                            this@ReaderActivity,
+                            getString(R.string.dict_offline_downloaded, langLabel),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        updateOfflineFooter()
+                        performLookup()
+                    } else {
+                        Toast.makeText(
+                            this@ReaderActivity,
+                            getString(R.string.dict_offline_download_failed, langLabel),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        updateOfflineFooter()
+                    }
+                }
+            }
+        }
+
+        dialog.setOnDismissListener {
+            lookupJob?.cancel()
+            downloadJob?.cancel()
+            clearSelectionOverlays()
+        }
+
+        updateLangLabel()
+        updateOfflineFooter()
+        dialog.show()
+        performLookup()
     }
 
     private fun dismissSelectionPopup() {
@@ -798,8 +1081,8 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun clearSelectionOverlays() {
         dismissSelectionPopup()
-        bookView?.clearSelection()
-        verticalView?.clearSelection()
+        bookView?.clearSelection(notifyListener = false)
+        verticalView?.clearSelection(notifyListener = false)
     }
 
     private fun updatePageIndicator(page: Int = -1) {

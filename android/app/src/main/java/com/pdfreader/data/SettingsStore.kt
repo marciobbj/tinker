@@ -14,12 +14,21 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_DEFAULT_MODE, DISPLAY_MODE_VERTICAL)
         set(value) = prefs.edit().putInt(KEY_DEFAULT_MODE, value).apply()
 
+    var dictionaryLanguage: String
+        get() = prefs.getString(KEY_DICT_LANG, DICT_LANG_AUTO) ?: DICT_LANG_AUTO
+        set(value) = prefs.edit().putString(KEY_DICT_LANG, value).apply()
+
     companion object {
         private const val PREFS_NAME = "pdf_settings"
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_DEFAULT_MODE = "default_display_mode"
+        private const val KEY_DICT_LANG = "dictionary_language"
 
         const val DISPLAY_MODE_VERTICAL = 0
         const val DISPLAY_MODE_BOOK = 1
+
+        const val DICT_LANG_AUTO = "auto"
+        const val DICT_LANG_PT = "pt"
+        const val DICT_LANG_EN = "en"
     }
 }
