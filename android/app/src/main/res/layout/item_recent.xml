@@ -67,7 +67,7 @@
         android:layout_height="24dp"
         android:layout_marginStart="8dp"
         android:src="@android:drawable/ic_menu_delete"
-        android:contentDescription="Remover da lista"
+        android:contentDescription="@string/remove_recent_confirm"
         android:alpha="0.45" />
 
 </LinearLayout>

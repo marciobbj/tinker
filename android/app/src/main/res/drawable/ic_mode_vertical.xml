@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?attr/colorOnSurface">
+    <!-- Continuous vertical pages icon -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M6,2h12c1.1,0 2,0.9 2,2v6c0,1.1 -0.9,2 -2,2H6c-1.1,0 -2,-0.9 -2,-2V4C4,2.9 4.9,2 6,2zM6,4v6h12V4H6zM6,14h12c1.1,0 2,0.9 2,2v4c0,1.1 -0.9,2 -2,2H6c-1.1,0 -2,-0.9 -2,-2v-4C4,14.9 4.9,14 6,14zM6,16v4h12v-4H6z" />
+</vector>

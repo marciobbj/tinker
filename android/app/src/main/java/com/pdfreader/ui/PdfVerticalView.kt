@@ -43,12 +43,17 @@ class PdfVerticalView @JvmOverloads constructor(
     var copySelectionText: (suspend (Int, Float, Float, Float, Float, Int) -> String)? = null
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+    }
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val selectionPath = Path()
     private val holders = mutableMapOf<Int, PageHolder>()
     private val renderJobs = mutableMapOf<Int, Job>()
     private val renderJobTargets = mutableMapOf<Int, Pair<Int, Int>>()
     private val renderJobTokens = mutableMapOf<Int, Int>()
+    private val pageRenderedCallbacks = mutableMapOf<Int, MutableList<() -> Unit>>()
     private val bitmapPool = mutableListOf<Bitmap>()
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var nextRenderToken = 1
@@ -85,14 +90,27 @@ class PdfVerticalView @JvmOverloads constructor(
     private var lastEvictFirst = -1
     private var lastEvictLast = -1
 
+    var isDarkMode: Boolean = false
+        set(value) {
+            field = value
+            setBackgroundColor(canvasBackgroundColor)
+            invalidate()
+        }
+
     private val isDarkTheme: Boolean
-        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        get() = isDarkMode || ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+
+    private val canvasBackgroundColor: Int
+        get() = if (isDarkTheme) Color.rgb(12, 12, 12) else Color.rgb(235, 235, 235)
 
     private val pageBackgroundColor: Int
         get() = if (isDarkTheme) Color.rgb(20, 20, 20) else Color.WHITE
 
+    private val pageBorderColor: Int
+        get() = if (isDarkTheme) Color.rgb(44, 44, 44) else Color.rgb(208, 208, 208)
+
     private val loadingPlaceholderColor: Int
-        get() = if (isDarkTheme) Color.rgb(34, 34, 34) else Color.LTGRAY
+        get() = if (isDarkTheme) Color.rgb(34, 34, 34) else Color.rgb(220, 220, 220)
 
     private fun isZoomed(): Boolean = zoomFactor > 1.01f
 
@@ -197,7 +215,7 @@ class PdfVerticalView @JvmOverloads constructor(
 
     init {
         setWillNotDraw(false)
-        setBackgroundColor(pageBackgroundColor)
+        setBackgroundColor(canvasBackgroundColor)
         selectionPaint.style = Paint.Style.FILL
         handleRadiusPx = handleRadius * resources.displayMetrics.density
     }
@@ -268,7 +286,7 @@ class PdfVerticalView @JvmOverloads constructor(
             }
         }
         if (firstVis >= 0) {
-            listener?.onPageVisible(firstVis)
+            listener?.onPageVisible(getCurrentPage())
             // Only evict and prefetch when visible range actually changes
             if (firstVis != lastEvictFirst || lastVis != lastEvictLast) {
                 lastEvictFirst = firstVis
@@ -323,6 +341,9 @@ class PdfVerticalView @JvmOverloads constructor(
             paint.color = loadingPlaceholderColor
             canvas.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), paint)
         }
+
+        pageBorderPaint.color = pageBorderColor
+        canvas.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), pageBorderPaint)
 
         if (!pinchInProgress && (holder.needsRerender || bmp == null)) {
             requestRender(page, w, h)
@@ -484,9 +505,23 @@ class PdfVerticalView @JvmOverloads constructor(
         return android.graphics.RectF(minX, minY, maxX, maxY)
     }
 
-    fun invalidatePage(page: Int) {
-        holders[page]?.needsRerender = true
-        invalidate()
+    fun invalidatePage(page: Int, onRendered: (() -> Unit)? = null) {
+        if (onRendered != null) {
+            pageRenderedCallbacks.getOrPut(page) { mutableListOf() }.add(onRendered)
+        }
+        val holder = holders[page]
+        if (holder != null) {
+            holder.needsRerender = true
+            // Cancel any stale in-flight render for this page so the fresh one runs immediately
+            renderJobs.remove(page)?.cancel()
+            renderJobTargets.remove(page)
+            renderJobTokens.remove(page)
+            invalidate()
+        } else {
+            onRendered?.invoke()
+            pageRenderedCallbacks.remove(page)
+            invalidate()
+        }
     }
 
     private fun mapViewPointToPage(x: Float, y: Float): PagePoint? {
@@ -559,7 +594,9 @@ class PdfVerticalView @JvmOverloads constructor(
                     renderJobTargets.remove(page)
                     renderJobTokens.remove(page)
                 }
-                invalidate() 
+                invalidate()
+                val callbacks = pageRenderedCallbacks.remove(page)
+                callbacks?.forEach { it.invoke() }
             }
         }
         renderJobs[page] = job
@@ -636,13 +673,34 @@ class PdfVerticalView @JvmOverloads constructor(
     fun scrollToPage(p: Int) { if (pageOffsets.isNotEmpty()) scrollTo(0, pageOffsets[p.coerceIn(0, pageCount - 1)]) }
 
     fun getCurrentPage(): Int {
-        if (pageOffsets.isEmpty()) return 0; val sy = scrollY
-        var lo = 0; var hi = pageCount - 1
-        while (lo < hi) { val m = (lo + hi) / 2; if (pageOffsets[m] + pageHeights[m] <= sy) lo = m + 1 else hi = m }; return lo
+        if (pageOffsets.isEmpty()) return 0
+        val sy = scrollY
+        val vh = height
+        if (vh <= 0) {
+            var lo = 0; var hi = pageCount - 1
+            while (lo < hi) { val m = (lo + hi) / 2; if (pageOffsets[m] + pageHeights[m] <= sy) lo = m + 1 else hi = m }
+            return lo
+        }
+        // Pick the page with the largest visible vertical overlap in the viewport
+        val first = findFirst(sy)
+        var bestPage = first
+        var bestOverlap = -1
+        for (i in first until pageCount) {
+            val top = pageOffsets[i]
+            if (top >= sy + vh) break
+            val bottom = top + pageHeights[i]
+            val overlap = minOf(bottom, sy + vh) - maxOf(top, sy)
+            if (overlap > bestOverlap) {
+                bestOverlap = overlap
+                bestPage = i
+            }
+        }
+        return bestPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
     }
 
     fun cleanup() {
         clearSelection()
+        pageRenderedCallbacks.clear()
         scope.cancel()
         recycleAll()
     }
@@ -653,7 +711,9 @@ class PdfVerticalView @JvmOverloads constructor(
     data class PageTransform(
         val offsetX: Float,  // page left edge in view coords
         val offsetY: Float,  // page top edge in view coords (relative to scroll)
-        val scale: Float     // page-to-view scale factor
+        val scale: Float,    // page-to-view scale factor
+        val pageWidth: Float,
+        val pageHeight: Float
     )
 
     /**
@@ -668,7 +728,61 @@ class PdfVerticalView @JvmOverloads constructor(
         val pw = size.first * zoom
         val px = (width - pw) / 2f + panX
         val py = pageOffsets[page].toFloat() - scrollY
-        return PageTransform(px, py, zoom)
+        return PageTransform(px, py, zoom, size.first, size.second)
+    }
+
+    /**
+     * Applies 2-finger pinch-zoom and pan forwarded from InkDrawingView during drawing mode.
+     */
+    fun applyExternalTransform(scaleFactor: Float, focusX: Float, focusY: Float, panDx: Float, panDy: Float) {
+        if (width <= 0 || height <= 0 || pageCount <= 0) return
+        pinchInProgress = true
+
+        val oldZoom = zoomFactor
+        val newZoom = (oldZoom * scaleFactor).coerceIn(minZoom, maxZoom)
+        if (kotlin.math.abs(newZoom - oldZoom) >= 0.005f) {
+            val oldOffsets = pageOffsets
+            val oldHeights = pageHeights
+            val anchor = getCurrentPage().coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            val oldTop = if (anchor < oldOffsets.size) oldOffsets[anchor] else scrollY
+            val oldHeight = if (anchor < oldHeights.size) oldHeights[anchor].coerceAtLeast(1) else 1
+            val contentFocusY = scrollY + focusY
+            val ratioWithinPage = (contentFocusY - oldTop) / oldHeight.toFloat()
+
+            val fx = focusX - width / 2f
+            val ratio = newZoom / oldZoom
+            zoomFactor = newZoom
+            panX = (panX + fx) * ratio - fx
+
+            if (!isZoomed()) {
+                zoomFactor = 1.0f
+                panX = 0f
+            }
+
+            rebuildLayout(width, height)
+
+            if (pageOffsets.isNotEmpty()) {
+                val idx = anchor.coerceIn(0, pageOffsets.size - 1)
+                val newTop = pageOffsets[idx]
+                val newHeight = pageHeights[idx].coerceAtLeast(1)
+                val newScrollY = (newTop + ratioWithinPage * newHeight - focusY).roundToInt()
+                scrollTo(0, newScrollY)
+            }
+        }
+
+        if (isZoomed()) {
+            panX += panDx
+            clampPanX()
+        }
+        if (kotlin.math.abs(panDy) > 0.5f) {
+            scrollBy(0, (-panDy).roundToInt())
+        }
+        invalidate()
+    }
+
+    fun endExternalTransform() {
+        pinchInProgress = false
+        invalidate()
     }
 
     var touchEnabled: Boolean = true

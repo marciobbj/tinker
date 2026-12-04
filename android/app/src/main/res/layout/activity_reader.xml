@@ -18,7 +18,7 @@
         android:layout_height="56dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingHorizontal="16dp"
+        android:paddingHorizontal="12dp"
         android:background="?attr/colorSurface"
         android:elevation="4dp">
 
@@ -44,6 +44,7 @@
             android:id="@+id/btnAnnotations"
             android:layout_width="40dp"
             android:layout_height="40dp"
+            android:layout_marginStart="8dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:src="@drawable/ic_annotations"
             android:contentDescription="@string/annotations_button" />
@@ -54,7 +55,7 @@
             android:layout_height="40dp"
             android:layout_marginStart="8dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@drawable/ic_dark"
+            android:src="@drawable/ic_dark_mode"
             android:contentDescription="@string/toggle_dark" />
 
         <ImageButton
@@ -63,7 +64,7 @@
             android:layout_height="40dp"
             android:layout_marginStart="8dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@drawable/ic_bookmark"
+            android:src="@drawable/ic_bookmark_outline"
             android:contentDescription="@string/bookmark" />
     </LinearLayout>
 
@@ -75,7 +76,7 @@
         android:layout_gravity="bottom"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingHorizontal="16dp"
+        android:paddingHorizontal="12dp"
         android:background="?attr/colorSurface"
         android:elevation="4dp">
 
@@ -87,15 +88,27 @@
             android:src="@drawable/ic_prev"
             android:contentDescription="@string/previous" />
 
-        <TextView
-            android:id="@+id/pageIndicator"
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:text="@string/page_indicator_default"
-            android:textColor="?attr/colorOnSurface"
-            android:textSize="14sp" />
+            android:layout_height="match_parent"
+            android:layout_weight="1">
+
+            <TextView
+                android:id="@+id/pageIndicator"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:paddingHorizontal="16dp"
+                android:background="@drawable/bg_page_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:text="@string/page_indicator_default"
+                android:textColor="?attr/colorOnSurface"
+                android:textSize="14sp"
+                android:fontFamily="sans-serif-medium"
+                android:contentDescription="@string/go_to_page" />
+        </FrameLayout>
 
         <ImageButton
             android:id="@+id/btnNext"
@@ -106,21 +119,12 @@
             android:contentDescription="@string/next" />
 
         <ImageButton
-            android:id="@+id/btnGoTo"
+            android:id="@+id/btnMode"
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:layout_marginStart="8dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@drawable/ic_goto"
-            android:contentDescription="@string/go_to_page" />
-
-        <ImageButton
-            android:id="@+id/btnMode"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="12dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@drawable/ic_mode"
+            android:src="@drawable/ic_mode_book"
             android:contentDescription="@string/switch_mode" />
     </LinearLayout>
 
@@ -134,4 +138,3 @@
         android:visibility="gone" />
 
 </FrameLayout>
-

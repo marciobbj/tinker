@@ -43,6 +43,10 @@ class PdfBookView @JvmOverloads constructor(
     var copySelectionText: (suspend (Int, Float, Float, Float, Float, Int) -> String)? = null
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+    }
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val selectionPath = Path()
     private val holders = mutableMapOf<Int, PageHolder>()
@@ -50,6 +54,7 @@ class PdfBookView @JvmOverloads constructor(
     private val renderJobs = mutableMapOf<Int, Job>()
     private val renderJobTargets = mutableMapOf<Int, Pair<Int, Int>>()
     private val renderJobTokens = mutableMapOf<Int, Int>()
+    private val pageRenderedCallbacks = mutableMapOf<Int, MutableList<() -> Unit>>()
     private val bitmapPool = mutableListOf<Bitmap>()
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var nextRenderToken = 1
@@ -90,14 +95,27 @@ class PdfBookView @JvmOverloads constructor(
     private var crossfadeStartTime = 0L
     private val crossfadeDurationMs = 150L    // keep short — just enough to mask render
 
+    var isDarkMode: Boolean = false
+        set(value) {
+            field = value
+            setBackgroundColor(canvasBackgroundColor)
+            invalidate()
+        }
+
     private val isDarkTheme: Boolean
-        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        get() = isDarkMode || ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+
+    private val canvasBackgroundColor: Int
+        get() = if (isDarkTheme) Color.rgb(12, 12, 12) else Color.rgb(235, 235, 235)
 
     private val pageBackgroundColor: Int
         get() = if (isDarkTheme) Color.rgb(20, 20, 20) else Color.WHITE
 
+    private val pageBorderColor: Int
+        get() = if (isDarkTheme) Color.rgb(44, 44, 44) else Color.rgb(208, 208, 208)
+
     private val loadingPlaceholderColor: Int
-        get() = if (isDarkTheme) Color.rgb(34, 34, 34) else Color.LTGRAY
+        get() = if (isDarkTheme) Color.rgb(34, 34, 34) else Color.rgb(220, 220, 220)
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -185,7 +203,7 @@ class PdfBookView @JvmOverloads constructor(
     })
 
     init {
-        setBackgroundColor(pageBackgroundColor)
+        setBackgroundColor(canvasBackgroundColor)
         selectionPaint.style = Paint.Style.FILL
         handleRadiusPx = handleRadius * resources.displayMetrics.density
     }
@@ -319,28 +337,60 @@ class PdfBookView @JvmOverloads constructor(
             holder.w = w; holder.h = h
         }
 
-        // Always draw a solid page-colored rect first. This is critical to prevent
-        // any gap from showing the parent's black background, regardless of
-        // whether a bitmap is ready or crossfade is active.
-        paint.color = pageBackgroundColor
+        // Fill tile with canvas backdrop so the letterbox area outside the PDF page
+        // is visually distinct from the page itself.
+        paint.color = canvasBackgroundColor
         paint.alpha = alpha
         canvas.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), paint)
+
+        val size = getPageSize?.invoke(page) ?: pageSizeOverrides[page]
+        val pageLeft: Float
+        val pageTop: Float
+        val pageRight: Float
+        val pageBottom: Float
+        if (size != null && size.first > 0f && size.second > 0f) {
+            val scale = minOf(w / size.first, h / size.second)
+            val drawnW = size.first * scale
+            val drawnH = size.second * scale
+            val padX = (w - drawnW) / 2f
+            val padY = (h - drawnH) / 2f
+            pageLeft = x + padX
+            pageTop = y + padY
+            pageRight = pageLeft + drawnW
+            pageBottom = pageTop + drawnH
+        } else {
+            pageLeft = x.toFloat()
+            pageTop = y.toFloat()
+            pageRight = (x + w).toFloat()
+            pageBottom = (y + h).toFloat()
+        }
+
+        paint.color = pageBackgroundColor
+        paint.alpha = alpha
+        canvas.drawRect(pageLeft, pageTop, pageRight, pageBottom, paint)
 
         val bmp = holder.bitmap?.takeUnless { it.isRecycled }
         if (bmp != null) {
             paint.alpha = alpha
-            canvas.withSave { clipRect(x, y, x + w, y + h); drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), Rect(x, y, x + w, y + h), paint) }
+            canvas.withSave {
+                // Clip to actual PDF page bounds so letterbox whitespace baked into bmp stays hidden
+                clipRect(pageLeft, pageTop, pageRight, pageBottom)
+                drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), Rect(x, y, x + w, y + h), paint)
+            }
             paint.alpha = 255
         } else if (!crossfadeInProgress) {
-            // No bitmap and no crossfade — tint with placeholder color on top of page bg
             paint.color = loadingPlaceholderColor
             paint.alpha = alpha
-            canvas.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), paint)
+            canvas.drawRect(pageLeft, pageTop, pageRight, pageBottom, paint)
             paint.alpha = 255
         }
-        // When crossfade IS active and bitmap not ready, the page background rect
-        // above still covers this region (same color as view bg = invisible),
-        // and the crossfade old-bitmap on top provides visual continuity.
+
+        if (size != null) {
+            pageBorderPaint.color = pageBorderColor
+            pageBorderPaint.alpha = alpha
+            canvas.drawRect(pageLeft, pageTop, pageRight, pageBottom, pageBorderPaint)
+            pageBorderPaint.alpha = 255
+        }
 
         if (!pinchInProgress && (holder.needsRerender || bmp == null)) {
             requestRender(page, w, h)
@@ -513,9 +563,22 @@ class PdfBookView @JvmOverloads constructor(
         return android.graphics.RectF(minX, minY, maxX, maxY)
     }
 
-    fun invalidatePage(page: Int) {
-        holders[page]?.needsRerender = true
-        invalidate()
+    fun invalidatePage(page: Int, onRendered: (() -> Unit)? = null) {
+        if (onRendered != null) {
+            pageRenderedCallbacks.getOrPut(page) { mutableListOf() }.add(onRendered)
+        }
+        val holder = holders[page]
+        if (holder != null) {
+            holder.needsRerender = true
+            renderJobs.remove(page)?.cancel()
+            renderJobTargets.remove(page)
+            renderJobTokens.remove(page)
+            invalidate()
+        } else {
+            onRendered?.invoke()
+            pageRenderedCallbacks.remove(page)
+            invalidate()
+        }
     }
 
     private fun requestPageSize(page: Int) {
@@ -611,7 +674,9 @@ class PdfBookView @JvmOverloads constructor(
                     renderJobTargets.remove(page)
                     renderJobTokens.remove(page)
                 }
-                invalidate() 
+                invalidate()
+                val callbacks = pageRenderedCallbacks.remove(page)
+                callbacks?.forEach { it.invoke() }
             }
         }
         renderJobs[page] = job
@@ -795,6 +860,7 @@ class PdfBookView @JvmOverloads constructor(
 
     fun cleanup() {
         clearSelection()
+        pageRenderedCallbacks.clear()
         scope.cancel()
         recycleAll()
         recycleBitmap(crossfadeOldBitmap)
@@ -808,7 +874,9 @@ class PdfBookView @JvmOverloads constructor(
     data class PageTransform(
         val offsetX: Float,  // page content left edge in view coords
         val offsetY: Float,  // page content top edge in view coords
-        val scale: Float     // page-to-view scale factor
+        val scale: Float,    // page-to-view scale factor
+        val pageWidth: Float,
+        val pageHeight: Float
     )
 
     /**
@@ -833,7 +901,46 @@ class PdfBookView @JvmOverloads constructor(
 
         val px = pageX + padX
         val py = pageY + padY
-        return PageTransform(px, py, scale)
+        return PageTransform(px, py, scale, size.first, size.second)
+    }
+
+    /**
+     * Applies 2-finger pinch-zoom and pan forwarded from InkDrawingView during drawing mode.
+     */
+    fun applyExternalTransform(scaleFactor: Float, focusX: Float, focusY: Float, panDx: Float, panDy: Float) {
+        if (vw <= 0 || vh <= 0) return
+        pinchInProgress = true
+        scroller.forceFinished(true)
+        animating = false
+
+        val oldZoom = zoomFactor
+        val newZoom = (oldZoom * scaleFactor).coerceIn(minZoom, maxZoom)
+        if (kotlin.math.abs(newZoom - oldZoom) >= 0.005f) {
+            val fx = focusX - vw / 2f
+            val fy = focusY - vh / 2f
+            val ratio = newZoom / oldZoom
+            zoomFactor = newZoom
+            panX = (panX + fx) * ratio - fx
+            panY = (panY + fy) * ratio - fy
+            if (!isZoomed()) {
+                zoomFactor = 1.0f
+                panX = 0f
+                panY = 0f
+            }
+        }
+
+        if (isZoomed()) {
+            panX += panDx
+            panY += panDy
+        }
+        clampPan()
+        invalidate()
+    }
+
+    fun endExternalTransform() {
+        pinchInProgress = false
+        prefetch(currentPage)
+        invalidate()
     }
 
     var touchEnabled: Boolean = true

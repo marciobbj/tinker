@@ -11,6 +11,8 @@
     <string name="previous">Previous page</string>
     <string name="next">Next page</string>
     <string name="switch_mode">Switch reading mode</string>
+    <string name="switch_to_book_mode">Switch to book mode</string>
+    <string name="switch_to_vertical_mode">Switch to vertical mode</string>
     <string name="go_to_page">Go to page</string>
     <string name="go_to_page_title">Go to page</string>
     <string name="go_to_page_hint">Enter a number between 1 and %1$d</string>
@@ -21,7 +23,7 @@
     <string name="page_mode_format">Page %1$d · %2$s</string>
     <string name="page_indicator_default">Page 1 / 1</string>
     <string name="page_indicator_format">Page %1$d / %2$d</string>
-    <string name="bookmark_saved">Position saved successfully!</string>
+    <string name="bookmark_saved">Position saved</string>
     <string name="remove_recent_title">Remove from recent list?</string>
     <string name="remove_recent_message">This will only remove the item from the recent documents list.</string>
     <string name="remove_recent_confirm">Remove</string>
@@ -42,6 +44,7 @@
     <string name="pen_tool">Pen</string>
     <string name="pen_done">Done</string>
     <string name="pen_undo">Undo</string>
+    <string name="pen_redo">Redo</string>
     <string name="pen_eraser">Eraser</string>
     <string name="ink_annotation_label">Ink annotation</string>
     <string name="ink_save_failed">Failed to save ink annotation</string>
@@ -50,4 +53,3 @@
     <string name="pen_size_medium">Medium</string>
     <string name="pen_size_thick">Thick</string>
 </resources>
-

@@ -1,7 +1,8 @@
 package com.pdfreader
 
 import android.app.Application
-import android.content.Context
+import androidx.appcompat.app.AppCompatDelegate
+import com.pdfreader.data.SettingsStore
 
 class PdfReaderApp : Application() {
     companion object {
@@ -12,5 +13,9 @@ class PdfReaderApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        val dark = SettingsStore(this).darkMode
+        AppCompatDelegate.setDefaultNightMode(
+            if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        )
     }
 }
